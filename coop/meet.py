@@ -539,6 +539,7 @@ class Meet:
         self.path, self.heard = None, 0.0  # the friend's address that works
         self.ping = secrets.randbits(32)
         self.hello, self.hellos = None, deque(maxlen=200)
+        self.asking = None  # the hello that nobody has answered yet
         self.run, self.runs = secrets.token_hex(4), set()  # each start of the host's app
         self.next_search, self.silent, self.announced = 0.0, 0, set()
         self.udp = Udp(self)
@@ -623,6 +624,8 @@ class Meet:
                     pipe.end(tell=False)
                 self.next_search, self.silent = 0.0, 0
                 self.news.set()
+                if hello := self.asking:  # it was sent just before the host could hear it
+                    self._post(HELLO, hello)
             return
         mark, at, moves = str(note["id"]), list(note["at"]), note["moves"] is True
         with self.lock:  # the same note comes through both mailboxes
@@ -635,6 +638,7 @@ class Meet:
             later(self._answer, mark, at, moves)
         elif kind == HERE:
             self.runs.add(note["run"])
+            self.asking = None
             self.answered.set()
             later(self._punch, at, moves)
 
@@ -681,8 +685,12 @@ class Meet:
             self.found.clear()
             at, moves = self.udp.find()
             self.hello = secrets.token_hex(8)
-            self._post(HELLO, dict(id=self.hello, at=at, moves=moves))
-            if not self.answered.wait(5):
+            hello = self.asking = dict(id=self.hello, at=at, moves=moves)
+            self._post(HELLO, hello)
+            if not self.answered.wait(2) and self.mqtt:
+                self._post(HELLO, hello, self.mqtt)  # the host answers it only once
+            if not self.answered.wait(3):
+                self.asking = None
                 self.silent += 1
                 self.next_search = time.monotonic() + min(600, 10 * 2**self.silent)
                 return

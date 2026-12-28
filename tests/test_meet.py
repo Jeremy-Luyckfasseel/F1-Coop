@@ -81,6 +81,37 @@ class Connections(Way):
         with guest.dial() as sock:
             self.there_and_back(sock, 10)
 
+    def test_a_hello_before_the_host_listens(self):
+        def dial():
+            try:
+                guest.dial().close()
+            except ConnectionError:
+                pass
+
+        for wait in (0.3, 3):  # the host opens before, or after, the hello is repeated
+            with self.subTest(wait=wait):
+                key = os.urandom(32)
+                guest = self.meet(key=key)
+                self.assertTrue(guest.ready.wait(5))
+                threading.Thread(target=dial, daemon=True).start()
+                until(lambda: guest.hello)
+                time.sleep(wait)
+                self.meet(True, key)
+                until(lambda: guest.way == "direct", 6)
+
+    def test_a_lost_hello_is_repeated(self):
+        host, guest = self.pair()
+        send, lost = meet.Mqtt.send, []
+
+        def lose(box, frame):
+            if box.meet is guest and not lost:
+                return lost.append(1)
+            send(box, frame)
+
+        with mock.patch.object(meet.Mqtt, "send", lose):
+            guest.dial().close()
+        self.assertEqual((len(lost), guest.way), (1, "direct"))
+
     def test_through_the_relay_when_routers_block(self):
         with mock.patch.object(meet.Udp, "to", lambda *_: None), mock.patch.object(meet, "PUNCH", 0.5):
             host, guest = self.pair()
