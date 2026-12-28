@@ -659,6 +659,21 @@ class Pair(Folder):
         self.host.do("restore_file", dict(id=item["id"], file=self.host.view()["careers"][0]["backups"][0]["file"]))
         self.assertEqual(until(lambda: self.state(self.host))["events"], 1)
 
+    def test_a_file_that_is_held_for_a_moment(self):
+        """Windows says so when a virus scanner looks at a new file."""
+        real, held = app_module.os.replace, []
+
+        def busy(part, target):
+            if len(held) < 3:
+                held.append(target)
+                raise PermissionError(13, "Access is denied")
+            real(part, target)
+
+        with mock.patch.object(app_module.os, "replace", busy):
+            self.host.settings["name"] = "Zoe"
+            self.host.save()
+        self.assertEqual(json.loads((self.host.home / "settings.json").read_text("utf-8"))["name"], "Zoe")
+
     def test_a_full_disk_does_not_stop_the_app_from_opening(self):
         home = self.folder / "full"
         home.mkdir()

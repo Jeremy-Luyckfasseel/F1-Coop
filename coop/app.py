@@ -51,11 +51,11 @@ def write_json(path, value):
         file.write(json.dumps(value, indent=1, ensure_ascii=False))
         file.flush()
         os.fsync(file.fileno())  # a power cut must not leave an empty file
-    os.replace(part, path)
+    pc.patient(os.replace, part, path)
 
 
 def read_settings(file):
-    stored = json.loads(file.read_text(encoding="utf-8"))
+    stored = json.loads(pc.patient(file.read_text, encoding="utf-8"))
     return {k: stored[k] for k in DEFAULTS if k in stored}
 
 
@@ -599,7 +599,7 @@ def pack(root, file, code):
             if path.is_file() and inside and "__pycache__" not in name.parts and name.as_posix() != "README.md":
                 out.write(path, f"F1 Co-op/{name.as_posix()}")
         out.writestr("F1 Co-op/invite.txt", code + "\n")
-    os.replace(part, file)
+    pc.patient(os.replace, part, file)
 
 
 def reach(targets, key, who):
@@ -914,7 +914,7 @@ class Link:
             if not self._fetch(part, target, 1 if relayed else 0):
                 return  # the career was closed; the rest comes next time
             network.Store(part).verify()
-            os.replace(part, target)
+            pc.patient(os.replace, part, target)
             self.mirrored, self.copied_history = version, history
             self.copy_failures = 0
         except (Offline, *LINK_ERRORS):

@@ -4,7 +4,7 @@ SQLite commits each action completely or not at all, so a crash or power cut lea
 finished action in place. After every session a second, checked copy goes to backups/.
 """
 
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 import base64
 import json
@@ -13,7 +13,7 @@ import re
 import sqlite3
 import zlib
 
-from . import career
+from . import career, pc
 from .career import check, digest, encode
 
 KEEP_BACKUPS = 10
@@ -157,7 +157,7 @@ class Store:
                 db.backup(copy)
                 copy.execute("PRAGMA journal_mode=DELETE")
             Store(part).verify()
-            os.replace(part, dest)
+            pc.patient(os.replace, part, dest)
         finally:
             part.unlink(missing_ok=True)  # a half copy on a full disk
         return dest
@@ -245,7 +245,8 @@ class Store:
         folder = self.keep().parent
         own = [path for path in backups(folder) if not KEPT.match(path.name)]
         for old in own[KEEP_BACKUPS:]:
-            old.unlink(missing_ok=True)
+            with suppress(PermissionError):  # in use for a moment; it goes next time
+                old.unlink(missing_ok=True)
 
     def write(self, who, career_id, base, op, payload, *, before_commit=None):
         check(

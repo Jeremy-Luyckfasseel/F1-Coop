@@ -6,7 +6,7 @@ Version 1.3.1. The app was checked on one Windows 11 PC with F1 25 on Steam (bui
 
 ## Checked by itself
 
-`python -m tests` runs 215 tests. They cover:
+`python -m tests` runs 216 tests. They cover:
 
 - the full career from 2016 to 2026: 237 rounds, 528 sessions, both players changing teams on the way
 - points, sprints and countback of each year, contracts, being dropped by a team, joining your friend's team, upgrades, undo
@@ -35,7 +35,7 @@ The telemetry is made up here too. It says nothing about the real game.
 Two of GitHub's computers found each other with only the invite code, through the real ntfy.sh and Mosquitto servers.
 
 - **Straight from PC to PC:** worked in one of the runs, within a second. A change then took about 0.2 seconds.
-- **Through the Mosquitto server:** worked every time it was needed. The first connection took 8 to 14 seconds, and a change mostly 1 to 2 seconds.
+- **Through the Mosquitto server:** worked every time it was needed. The first connection took 8 to 17 seconds, once 35 when that server was slow, and a change mostly 1 to 2 seconds.
 
 Which of the two your homes get is still open. The host's router here uses a different port for every connection, which makes the direct way harder.
 

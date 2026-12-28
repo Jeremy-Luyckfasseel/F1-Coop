@@ -40,6 +40,16 @@ user32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 user32.IsWindowVisible.argtypes = [w.HWND]
 
 
+def patient(job, *args, **options):
+    """Try again for a moment: a virus scanner can hold a file that was just written."""
+    for wait in (0.05, 0.1, 0.2, 0.4, 0.8):
+        try:
+            return job(*args, **options)
+        except PermissionError:
+            time.sleep(wait)
+    return job(*args, **options)
+
+
 class ProcessEntry(ctypes.Structure):
     _fields_ = [
         ("size", w.DWORD),
@@ -292,7 +302,7 @@ def write_telemetry(line, path=None, running=None):
     ElementTree.fromstring(changed)
     part = path.with_suffix(".coop")
     part.write_bytes(changed)
-    os.replace(part, path)
+    patient(os.replace, part, path)
 
 
 def enable_telemetry(port, path=None, running=None):
