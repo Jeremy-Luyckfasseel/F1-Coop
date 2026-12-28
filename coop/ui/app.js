@@ -237,7 +237,7 @@ function home() {
           kids: options([["real", "Teams make offers and can drop you"], ["free", "Pick any team every year"]]) }),
         h("div", {}, button("Start career", () => run("new", { name: read("n-name", "Our career"), host: read("n-host", V.name),
           first: +read("n-first", 2016), last: +read("n-last", 2026), contracts: read("n-contracts", "real") }), "main"))),
-      h("section", { class: "panel stack" }, h("h2", {}, "Join your friend"),
+      h("section", { class: "panel stack" }, h("h2", {}, V.invited ? "Join with another code" : "Join your friend"),
         p("Your friend sends you a code. They need to have F1 Co-op open when you join.", "soft"),
         field("j-name", "Your name", { start: V.name, maxlength: 24 }),
         field("j-code", "Invite code", { tag: "textarea", rows: 2, spellcheck: "false" }),
