@@ -65,7 +65,7 @@ class Pair(Folder):
     def same(self, test):
         """Wait until both PCs show it."""
         for app in (self.host, self.guest):
-            until(lambda: test(self.state(app)))
+            until(lambda: (s := self.state(app)) and test(s))  # None while it still connects
 
     def race(self, *apps, **options):
         for app in apps or (self.host, self.guest):
