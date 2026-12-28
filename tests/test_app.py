@@ -1,0 +1,271 @@
+"""Two whole apps playing together: one hosts, one joins, and both get the game's telemetry."""
+
+import json
+import socket
+import unittest
+from unittest import mock
+
+from coop import app as app_module, career, pc
+from coop.career import Refused
+
+from .helpers import Folder, packets, until
+
+
+class Pair(Folder):
+    def setUp(self):
+        super().setUp()
+        self.started, self.closed = [], []
+        self.playing = False
+        for name, stand_in in dict(
+            addresses=lambda: ["127.0.0.1"],
+            game_running=lambda names=(): self.playing,
+            close_game=lambda: self.closed.append(1),
+            start_program=self.started.append,
+            game_folder=lambda: self.folder,
+        ).items():
+            patch = mock.patch.object(pc, name, stand_in)
+            patch.start()
+            self.addCleanup(patch.stop)
+        slow = mock.patch.object(app_module.time, "sleep", lambda s, wait=app_module.time.sleep: wait(min(s, 0.05)))
+        slow.start()
+        self.addCleanup(slow.stop)
+        self.host, self.guest = self.app("host"), self.app("guest")
+        self.host.do("new", dict(host="Ann", first=2025))
+        self.code = until(lambda: self.view(self.host)["invite"])
+        self.guest.do("join", dict(code=self.code, name="Ben"))
+        until(lambda: self.state(self.guest) and self.state(self.host))
+        until(lambda: self.view(self.host)["online"]["guest"])
+
+    def app(self, name):
+        app = app_module.App(self.folder / name, sounds=False, everyone=False)
+        app.settings.update(port=0, telemetry_port=0, launch_mods="C:\\Windows\\System32\\whoami.exe")
+        self.addCleanup(self.finish, app)
+        return app
+
+    def finish(self, app):
+        app.stop()
+        log = app.home / "errors.log"
+        if log.is_file():
+            self.fail(log.read_text("utf-8"))
+
+    def view(self, app):
+        return app.view()["career"]
+
+    def state(self, app):
+        return app.link and app.link.snap and app.link.snap["state"]
+
+    def both(self, op, **p):
+        for app in (self.host, self.guest):
+            app.do(op, dict(p))
+
+    def same(self, test):
+        """Wait until both PCs show it."""
+        for app in (self.host, self.guest):
+            until(lambda: test(self.state(app)))
+
+    def race(self, *apps, **options):
+        for app in apps or (self.host, self.guest):
+            s = self.state(app)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+                for data in packets(s, app.link.role, **options):
+                    out.sendto(data, ("127.0.0.1", app.link.listener.port))
+
+    def said(self, app):
+        return [n["text"] for n in app.notices]
+
+    # ------------------------------------------------------------ playing
+
+    def test_a_weekend_counts_by_itself(self):
+        self.guest.do("seat", dict(team="ferrari", slot=0))
+        self.same(lambda s: s["seats"]["guest"] == ["ferrari", 0])
+        self.race(order=["guest", "host"])
+        self.same(lambda s: s["index"] == 1)
+        self.race(order=["host", "guest"])
+        self.same(lambda s: s["round"] == 2)
+        s = self.state(self.host)
+        self.assertEqual((s["results"]["host"]["points"], s["results"]["guest"]["points"]), (25, 18))
+        self.assertEqual(s, self.state(self.guest))
+        self.assertEqual(s["players"], dict(host="Ann", guest="Ben"))
+        self.assertEqual(self.view(self.host)["held"], [])
+        self.assertEqual(self.host.do("history", {})[0]["source"], "game")
+
+    def test_one_pc_without_telemetry(self):
+        self.race(self.guest, order=["guest"])
+        until(lambda: self.state(self.host)["reports"].get("guest"))
+        self.host.do("accept", dict(uid=self.state(self.host)["reports"]["guest"]["uid"]))
+        self.same(lambda s: s["events"] == 1)
+
+    def test_different_results_wait_for_a_decision(self):
+        self.race(self.host, order=["host"])
+        self.race(self.guest, order=["guest"])
+        self.same(lambda s: len(s["reports"]) == 2)
+        self.assertEqual(self.state(self.host)["events"], 0)
+
+    def test_typed_result(self):
+        order = [dict(driver=d, status="finished") for d in career.grid(self.state(self.host))]
+        order[0]["fastest"] = True
+        self.host.do("typed_result", dict(rows=order))
+        until(lambda: self.state(self.guest)["reports"].get("host"))
+        self.guest.do("typed_result", dict(rows=order))
+        self.same(lambda s: s["events"] == 1)
+        for rows in (None, order[:-1], [1, 2], [*order[:-1], order[0]]):
+            with self.assertRaises(Refused):
+                self.host.do("typed_result", dict(rows=rows))
+
+    def test_a_doubtful_result_waits_for_a_click(self):
+        self.race(self.host, ai=("guest",))
+        held = until(lambda: self.view(self.host)["held"])
+        self.assertIn("AI finished it", held[0]["notes"][0])
+        self.assertEqual(self.state(self.host)["reports"], {})
+        self.host.do("send_result", dict(uid=held[0]["uid"]))
+        until(lambda: self.state(self.guest)["reports"].get("host"))
+        self.race(self.guest, track=99)
+        held = until(lambda: self.view(self.guest)["held"])
+        self.assertIn("different circuit", held[0]["problem"])
+        self.guest.do("drop_result", dict(uid=held[0]["uid"]))
+        self.assertEqual(self.view(self.guest)["held"], [])
+
+    # ------------------------------------------------------------ the restart button
+
+    def test_restart_needs_both_and_happens_once_on_each_pc(self):
+        self.playing = True
+        self.race(self.host)
+        until(lambda: self.state(self.guest)["reports"])
+        self.guest.do("restart", dict(how="game"))
+        until(lambda: self.state(self.host)["votes"])
+        self.assertEqual(self.started, [])
+        self.host.do("restart", dict(how="game"))
+        until(lambda: len(self.started) == 2)
+        self.same(lambda s: s["restarts"] == 1 and not s["reports"])
+        self.assertEqual((len(self.closed), self.started), (2, ["steam", "steam"]))
+        self.assertEqual(self.state(self.host)["events"], 0)
+        self.race()
+        self.same(lambda s: s["index"] == 1)
+        self.assertEqual(len(self.started), 2)
+
+    def test_no_means_no(self):
+        self.guest.do("restart", dict(how="game"))
+        until(lambda: self.state(self.host)["votes"])
+        self.host.do("decline", {})
+        until(lambda: "Ann said no" in self.said(self.guest))
+        self.guest.do("restart", dict(how="game"))
+        self.guest.do("cancel", {})
+        until(lambda: not self.state(self.host)["votes"])
+        self.assertEqual(self.said(self.guest).count("Ann said no"), 1)
+        self.assertEqual(self.started, [])
+
+    def test_automatic_yes_and_hotkey(self):
+        self.host.do("settings", dict(auto_restart=True))
+        self.guest.link.restart_key()
+        until(lambda: len(self.started) == 2)
+        self.same(lambda s: s["restarts"] == 1)
+
+    def test_lobby_restart_leaves_the_game_open(self):
+        self.both("restart", how="lobby")
+        until(lambda: any("lobby" in t for t in self.said(self.guest)))
+        self.assertEqual((self.started, self.closed), ([], []))
+
+    # ------------------------------------------------------------ when things go wrong
+
+    def test_host_disappears_and_comes_back(self):
+        port = self.host.link.port
+        career_id = self.host.link.item["id"]
+        self.host.do("close", {})
+        until(lambda: not self.guest.link.connected)
+        with self.assertRaises(Refused):
+            self.guest.do("simulate", {})
+        self.race(self.guest)  # the guest crosses the line while the host is gone
+        self.host.settings["port"] = port
+        self.host.do("open", dict(id=career_id))
+        until(lambda: self.guest.link.connected, 20)
+        until(lambda: self.state(self.host)["reports"].get("guest"), 20)
+        self.race(self.host)
+        self.same(lambda s: s["events"] == 1)
+
+    def test_guest_closes_and_returns(self):
+        self.guest.do("close", {})
+        until(lambda: not self.view(self.host)["online"]["guest"])
+        with self.assertRaises(Refused):
+            self.guest.do("simulate", {})
+        self.host.do("simulate", {})
+        self.assertEqual(self.state(self.host)["events"], 0)
+        self.guest.do("open", dict(id=self.guest.settings["last"]))
+        until(lambda: self.view(self.host)["online"]["guest"])
+        self.same(lambda s: s["votes"].get("host"))
+
+    def test_guest_takes_over_when_the_host_pc_is_gone(self):
+        self.both("simulate")
+        self.same(lambda s: s["events"] == 1)
+        copy = until(lambda: next((self.folder / "guest/copies").glob("*.sqlite"), None))
+        until(lambda: network_events(copy) == 1)
+        career_id = self.guest.link.item["id"]
+        self.host.do("close", {})
+        self.guest.do("close", {})
+        self.guest.do("take_over", dict(id=career_id))
+        until(lambda: self.state(self.guest))
+        self.assertEqual(self.state(self.guest)["events"], 1)
+        self.assertEqual(self.guest.link.role, "host")
+        code = self.view(self.guest)["invite"]
+        self.assertNotEqual(code, self.code)
+
+    def test_backup_becomes_a_new_save(self):
+        self.both("simulate")
+        self.same(lambda s: s["events"] == 1)
+        self.both("simulate")
+        self.same(lambda s: s["events"] == 2)
+        career_id = self.host.link.item["id"]
+        self.host.do("close", {})
+        files = self.host.view()["careers"][0]["backups"]
+        self.assertEqual(len(files), 2)
+        self.host.do("restore_file", dict(id=career_id, file=files[1]))
+        self.assertEqual(until(lambda: self.state(self.host))["events"], 1)
+        with self.assertRaises(Refused):
+            self.host.do("restore_file", dict(id=career_id, file="..\\..\\settings.json"))
+
+    def test_a_click_for_an_older_moment_is_refused(self):
+        at = self.view(self.host)["at"]
+        self.both("simulate")
+        self.same(lambda s: s["events"] == 1)
+        with self.assertRaisesRegex(Refused, "moved on"):
+            self.host.do("simulate", dict(at=at))
+
+    def test_both_click_at_the_same_time(self):
+        import threading
+
+        for _ in range(4):
+            before = self.state(self.host)["events"]
+            jobs = [threading.Thread(target=a.do, args=("simulate", {})) for a in (self.host, self.guest)]
+            [j.start() for j in jobs]
+            [j.join() for j in jobs]
+            self.same(lambda s: s["events"] == before + 1)
+
+    def test_bad_input(self):
+        for op, p in (("nonsense", {}), ("open", dict(id="x")), ("new", {}), ("join", dict(code="F1-x")), ("settings", dict(port="80")), ("settings", dict(launch="C:\\nothing.exe")), ("send_result", {})):
+            with self.subTest(op=op), self.assertRaises(Refused):
+                self.host.do(op, p)
+
+    def test_damaged_settings_are_kept_aside(self):
+        home = self.folder / "odd"
+        home.mkdir()
+        (home / "settings.json").write_text("{broken")
+        app = app_module.App(home, sounds=False, everyone=False)
+        self.addCleanup(app.stop)
+        self.assertEqual(app.settings["careers"], [])
+        self.assertTrue((home / "settings.damaged").is_file())
+
+    def test_settings_survive(self):
+        saved = json.loads((self.folder / "guest/settings.json").read_text("utf-8"))
+        self.assertEqual((saved["name"], len(saved["careers"])), ("Ben", 1))
+
+
+def network_events(path):
+    from coop.store import Store
+
+    try:
+        return Store(path).read()["state"]["events"]
+    except OSError:
+        return None
+
+
+if __name__ == "__main__":
+    unittest.main()

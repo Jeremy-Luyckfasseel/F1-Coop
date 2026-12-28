@@ -132,7 +132,7 @@ class Page(BaseHTTPRequestHandler):
     def answer(self, raw):
         try:
             msg = json.loads(raw)
-            op, payload = msg["op"], msg.get("payload") or {}
+            op, payload = msg["op"], msg.get("payload", {})
             if not isinstance(op, str) or not isinstance(payload, dict):
                 raise TypeError
         except (ValueError, KeyError, TypeError, AttributeError):

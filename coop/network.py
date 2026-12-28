@@ -163,6 +163,7 @@ class Server(socketserver.ThreadingTCPServer):
         self.revision = 1
         self.seen = {}
         self.status = {}
+        self.closed = False
         super().__init__(address, Handler)
 
     def process_request(self, request, client_address):
@@ -180,6 +181,12 @@ class Server(socketserver.ThreadingTCPServer):
             super().process_request_thread(request, client_address)
         finally:
             self.slots.release()
+
+    def server_close(self):
+        super().server_close()
+        with self.news:
+            self.closed = True
+            self.news.notify_all()  # ends the open connections too
 
     def handle_error(self, request, client_address):
         pass  # a dropped connection is normal; the client reconnects by itself
@@ -204,6 +211,8 @@ class Server(socketserver.ThreadingTCPServer):
             msg.get("version") == VERSION,
             f"You need the same F1 Co-op version. The host has {VERSION}",
         )
+        if self.closed:
+            raise ConnectionError("The host closed the career")
         op, payload = msg["op"], msg["payload"]
         was = self.online()[who]
         self.seen[who] = time.monotonic()
@@ -214,8 +223,13 @@ class Server(socketserver.ThreadingTCPServer):
         if op == "watch":
             known = payload["revision"]
             with self.news:
-                self.news.wait_for(lambda: self.revision != known, timeout=WAIT)
-            self.seen[who] = time.monotonic()
+                self.news.wait_for(
+                    lambda: self.closed or self.revision != known, timeout=WAIT
+                )
+            if self.closed:
+                raise ConnectionError("The host closed the career")
+            if who in self.seen:  # not when they left in the meantime
+                self.seen[who] = time.monotonic()
             return self.snapshot()
         if op == "status":
             clean = encode(payload)

@@ -1,0 +1,108 @@
+"""Shared by the tests: careers, results and made-up telemetry packets."""
+
+import itertools
+from pathlib import Path
+import shutil
+import tempfile
+import time
+import unittest
+
+from coop import career, live
+
+uids = itertools.count(1000)
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="coop-test-"))
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+
+
+def both(s, op, **p):
+    career.apply(s, "host", op, dict(p))
+    return career.apply(s, "guest", op, dict(p))
+
+
+def results(s, order=None, **changes):
+    """Everyone finishes in this order; `changes` sets fields per driver, such as host=dict(...)."""
+    order = order or list(career.grid(s))
+    rest = [d for d in career.grid(s) if d not in order]
+    return [
+        dict(
+            driver=d,
+            position=i,
+            status="finished",
+            laps=50,
+            best_ms=90_000 + i,
+            time_ms=5_000_000 + i,
+            penalty_s=0,
+        )
+        | changes.get(d, {})
+        for i, d in enumerate([*order, *rest], 1)
+    ]
+
+
+def report(s, rows, uid=None, source="game", notes=()):
+    return dict(
+        context=career.context(s),
+        source=source,
+        uid=uid or f"test-{next(uids)}",
+        rows=rows,
+        notes=list(notes),
+    )
+
+
+def agree(s, rows):
+    career.apply(s, "host", "report", report(s, rows))
+    return career.apply(s, "guest", "report", report(s, rows))
+
+
+def packets(s, me, order=None, uid=None, track=None, kind=None, laps=50, ai=(), extra=None):
+    """The three packets F1 25 sends for this round's session, as seen on one player's PC."""
+    grid = career.grid(s)
+    cars = list(grid)
+    order = [*(order or cars)]
+    order += [d for d in cars if d not in order]
+    ctx = career.context(s)
+    code = kind or {"qualifying": 8, "sprint_qualifying": 13, "sprint": 15, "race": 15}[ctx["session"]]
+    if kind is None and ctx["session"] == "race" and "sprint" in career.seasons.sessions(s["year"], s["round"]):
+        code = 16
+    uid = uid or next(uids)
+
+    def head(number):
+        return live.HEADER.pack(2026, 25, 1, 0, 1, number, uid, 0, 0, 0, cars.index(me), 255)
+
+    body = bytearray(live.SIZES[2026][1] - live.HEADER.size)
+    body[3], body[6], body[7] = laps, code, ctx["track"] if track is None else track
+    weekend = {15: [8, 15], 16: [8, 15, 16]}.get(code, [code])
+    if ctx["session"] == "sprint":
+        weekend = [13, 15, 8, 16]
+    body[703] = len(weekend)
+    body[704 : 704 + len(weekend)] = bytes(weekend)
+    entries, finish = b"", b""
+    for i, d in enumerate(cars):
+        car = grid[d]
+        human = d in career.PLAYERS and d not in ai
+        name = (car["original"] if not human else "PLAYER").split()[-1].upper()
+        entries += live.CAR[2026].pack(
+            0 if human else 1, 0, 0, list(career.seasons.lineup(s["year"], s["round"])).index(car["team"]),
+            0, car["number"], 0, name.encode()[:31],
+        )
+        row = dict(status=3, laps=laps, best=90_000 + order.index(d)) | (extra or {}).get(d, {})
+        finish += live.RESULT.pack(
+            order.index(d) + 1, row["laps"], 0, 0, 0, row["status"], 0, row["best"], 5000.0 + order.index(d), 0, 0, 0
+        )
+    pad = 24 - len(cars)
+    cars_packet = head(4) + bytes([len(cars)]) + entries + live.CAR[2026].pack(1, 0, 0, 65535, 0, 0, 0, b"") * pad
+    result = head(8) + bytes([len(cars)]) + finish + bytes(live.RESULT.size) * pad
+    return [head(1) + bytes(body), cars_packet, result]
+
+
+def until(test, seconds=10, why="it didn't happen in time"):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = test()
+        if value:
+            return value
+        time.sleep(0.02)
+    raise AssertionError(why)

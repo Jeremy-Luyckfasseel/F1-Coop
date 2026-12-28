@@ -137,8 +137,8 @@ def swofty(*args, data=None, timeout=120):
 
 def install(s, data=None):
     """Make the add-on for this round and hand it to Swofty Launcher. Returns its version."""
-    game = pc.steam_game()
-    check(game, "F1 25 wasn't found in Steam on this PC")
+    game = pc.game_folder()
+    check(game, "F1 25 wasn't found on this PC")
     check(not pc.game_running(), "Close F1 25 first")
     folder = Path(tempfile.mkdtemp(prefix="f1coop-"))
     try:

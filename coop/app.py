@@ -336,7 +336,7 @@ class App:
                 for k in ("port", "telemetry_port", "auto_restart", "launch", "launch_mods")
             },
             pc=dict(
-                game=pc.steam_game() is not None or s["launch"] != "steam",
+                game=pc.game_folder() is not None or s["launch"] != "steam",
                 running=pc.game_running(),
                 telemetry=bool(
                     now and now["on"] and now["port"] == s["telemetry_port"] and now["local"]

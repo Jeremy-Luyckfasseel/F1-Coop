@@ -127,12 +127,32 @@ def steam_game():
     return None
 
 
+def ea_game():
+    """The game folder when it came from the EA app, or None."""
+    for path in (r"SOFTWARE\EA Games\F1 25", r"SOFTWARE\WOW6432Node\EA Games\F1 25"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+                folder = Path(winreg.QueryValueEx(key, "Install Dir")[0])
+        except OSError:
+            continue
+        if (folder / "F1_25.exe").is_file():
+            return folder
+    return None
+
+
+def game_folder():
+    return steam_game() or ea_game()
+
+
 def start_program(target):
-    """target is "steam", or the path of a program the player chose."""
+    """target is "steam" for the game itself, or the path of a program the player chose."""
     if target == "steam":
-        check(steam_game() is not None, "F1 25 isn't in your Steam library")
-        os.startfile(f"steam://rungameid/{STEAM_APP}")
-        return
+        if steam_game():
+            os.startfile(f"steam://rungameid/{STEAM_APP}")
+            return
+        folder = ea_game()
+        check(folder, "F1 25 wasn't found. Choose its .exe under Settings, This PC")
+        target = folder / "F1_25.exe"
     path = Path(target)
     check(path.is_file() and path.suffix.lower() == ".exe", f"{path.name} isn't there")
     os.startfile(path, cwd=path.parent)

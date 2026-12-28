@@ -39,20 +39,6 @@ TRACK_IDS = {
     "madrid": 42,
 }
 
-_TEAM_ORDER = (
-    "mercedes",
-    "ferrari",
-    "red_bull",
-    "williams",
-    "silverstone",
-    "enstone",
-    "faenza",
-    "haas",
-    "mclaren",
-    "hinwil",
-    "cadillac",
-)
-
 _LAYOUT_CHANGES = {
     0: (2022, "Old Albert Park with the Turn 9–10 chicane"),
     4: (2023, "Barcelona with final-sector chicane"),
@@ -68,14 +54,6 @@ _DATA = json.loads(
 def _check_year(year):
     if type(year) is not int or year not in YEARS:
         raise ValueError("Select an integer year between 2016 and 2026")
-
-
-def team_id(year, team_slug):
-    """Return the EA team identity for a native season, if listed by EA."""
-    _check_year(year)
-    if year < 2024 or team_slug not in _DATA[str(year)]["teams"]:
-        return None
-    return {2024: 185, 2025: 0, 2026: 476}[year] + _TEAM_ORDER.index(team_slug)
 
 
 def _names(drivers):
@@ -112,7 +90,6 @@ def _catalog(year):
                 "chassis": team["chassis"],
                 "drivers": _names(team["drivers"]),
                 "gap_percent": round(gap, 3),
-                "pace": max(0, round(94 - 8 * gap)),
             }
         )
     rounds = []
@@ -210,16 +187,6 @@ def grid_source(year, round_number, kind):
     return None
 
 
-def qualifying_cuts(year, round_number):
-    """Entrants to Q1, Q2 and Q3. The first two 2016 rounds used timed eliminations."""
-    _weekend(year, round_number)
-    if year == 2016 and round_number <= 2:
-        return (22, 15, 8)
-    if year in (2016, 2026):
-        return (22, 16, 10)
-    return (20, 15, 10)
-
-
 _RACE = (25, 18, 15, 12, 10, 8, 6, 4, 2, 1)
 _SPRINT = (8, 7, 6, 5, 4, 3, 2, 1)
 _REDUCED = (
@@ -292,80 +259,3 @@ def tiebreak(positions, year=None, qualifying=()):
         return tuple(totals[p] for p in range(1, 23))
 
     return counts(positions) + (counts(qualifying) if year == 2026 else ())
-
-
-def audit(year, installed=None):
-    """Describe each round against an optional set of observed stock track IDs."""
-    data = season(year)
-    if installed is not None:
-        installed = set(installed)
-        if not installed <= set(TRACK_IDS.values()):
-            raise ValueError("Unknown normal-direction track ID")
-    for row in data["rounds"]:
-        number_ = row["round"]
-        row["schedule"] = sessions(year, number_)
-        row["cuts"] = qualifying_cuts(year, number_)
-        track = row["track_id"]
-        if track is None:
-            row["status"] = "unmapped layout"
-        elif installed is None:
-            row["status"] = "local files unchecked"
-        elif track not in installed:
-            row["status"] = "absent from scan"
-        else:
-            row["status"] = "local files only"
-    return data
-
-
-def main():
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        description="Review a season before committing to a weekend"
-    )
-    parser.add_argument("year", type=int, choices=YEARS)
-    parser.add_argument(
-        "--scan", type=Path, help="Local inventory from companion.compat scan"
-    )
-    args = parser.parse_args()
-    try:
-        ids = None
-        if args.scan:
-            scan = json.loads(args.scan.read_text(encoding="utf-8"))
-            if scan["year"] != args.year or scan["schema"] != 1:
-                parser.error("Use a scan from the selected year")
-            ids = [i for i in scan["track_ids"] if str(i) in scan["track_sha256"]]
-        data = audit(args.year, ids)
-    except (OSError, KeyError, TypeError, ValueError):
-        parser.error(
-            "Invalid inventory. Select a redacted report from companion.compat scan."
-        )
-    print(
-        f"{args.year} targets only. Live grids, art, pace and circuit access remain unverified."
-    )
-    for team in data["teams"]:
-        pair = ", ".join(f"{d} #{number(args.year, d)}" for d in team["drivers"])
-        print(
-            f"{team['name']} {team['chassis']} ({team['id']})  "
-            f"+{team['gap_percent']:.3f}% estimated  {pair}"
-        )
-    for row in data["rounds"]:
-        rd = row["round"]
-        track = row["track_id"]
-        cuts = "/".join(str(n) for n in row["cuts"])
-        print(
-            f"R{rd:02} {row['event']} ({row['name']})  "
-            f"ID {track if track is not None else '-'}  {row['status']}  "
-            f"Q {cuts}  {' > '.join(row['schedule'])}"
-        )
-        if row["layout_note"]:
-            print(f"    {row['layout_note']}")
-        for key, drivers in row["changes"].items():
-            print(
-                f"    {key}  "
-                + ", ".join(f"{d} #{number(args.year, d, rd)}" for d in drivers)
-            )
-
-
-if __name__ == "__main__":
-    main()
