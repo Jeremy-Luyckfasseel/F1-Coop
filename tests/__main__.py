@@ -31,8 +31,8 @@ def main():
     words = sys.argv[1:]
     every = [n for n in names(unittest.defaultTestLoader.discover(str(ROOT / "tests"), top_level_dir=str(ROOT))) if not words or any(w in n for w in words)]
     groups = {}
-    for n in every:  # the two-app tests mostly wait, so each gets its own process
-        groups.setdefault(n if ".test_app." in n else n.rsplit(".", 2)[0], []).append(n)
+    for n in every:  # these tests mostly wait, so each gets its own process
+        groups.setdefault(n if ".test_app." in n or ".test_meet." in n else n.rsplit(".", 2)[0], []).append(n)
     begin, failed = time.monotonic(), 0
     with ThreadPoolExecutor(min(6, os.cpu_count() or 2)) as pool:
         for code, said in pool.map(run, groups.values()):

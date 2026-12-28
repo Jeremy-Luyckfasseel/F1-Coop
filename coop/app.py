@@ -722,7 +722,7 @@ class Link:
         while self.running:
             try:
                 self.meet.news.clear()
-                if len(self.targets) > 1 and not self.connected and self.error:
+                if len(self.targets) > 1 and not self.connected:
                     self.target, _ = reach(self.targets, self.key, self.me)
                 with network.connection(self.target, self.me, self.key) as send:
                     self.last_status = None  # a host that restarted knows nothing about us
