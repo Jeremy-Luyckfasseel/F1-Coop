@@ -1,0 +1,166 @@
+{
+  "schema": "original-v1",
+  "teams": {
+    "enstone": {
+      "ai_slot": null,
+      "chassis": "A523",
+      "geometry": "enstone.glb",
+      "license": "",
+      "livery": "enstone.png",
+      "opener": [
+        "Esteban Ocon",
+        "Pierre Gasly"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 1.097,
+      "source": "",
+      "team": "Alpine",
+      "team_id": null
+    },
+    "faenza": {
+      "ai_slot": null,
+      "chassis": "AT04",
+      "geometry": "faenza.glb",
+      "license": "",
+      "livery": "faenza.png",
+      "opener": [
+        "Yuki Tsunoda",
+        "Nyck de Vries"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 1.886,
+      "source": "",
+      "team": "AlphaTauri",
+      "team_id": null
+    },
+    "ferrari": {
+      "ai_slot": null,
+      "chassis": "SF-23",
+      "geometry": "ferrari.glb",
+      "license": "",
+      "livery": "ferrari.png",
+      "opener": [
+        "Carlos Sainz",
+        "Charles Leclerc"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 0.326,
+      "source": "",
+      "team": "Ferrari",
+      "team_id": null
+    },
+    "haas": {
+      "ai_slot": null,
+      "chassis": "VF-23",
+      "geometry": "haas.glb",
+      "license": "",
+      "livery": "haas.png",
+      "opener": [
+        "Nico Hülkenberg",
+        "Kevin Magnussen"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 1.227,
+      "source": "",
+      "team": "Haas",
+      "team_id": null
+    },
+    "hinwil": {
+      "ai_slot": null,
+      "chassis": "C43",
+      "geometry": "hinwil.glb",
+      "license": "",
+      "livery": "hinwil.png",
+      "opener": [
+        "Valtteri Bottas",
+        "Zhou Guanyu"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 1.934,
+      "source": "",
+      "team": "Alfa Romeo",
+      "team_id": null
+    },
+    "mclaren": {
+      "ai_slot": null,
+      "chassis": "MCL60",
+      "geometry": "mclaren.glb",
+      "license": "",
+      "livery": "mclaren.png",
+      "opener": [
+        "Lando Norris",
+        "Oscar Piastri"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 1.808,
+      "source": "",
+      "team": "McLaren",
+      "team_id": null
+    },
+    "mercedes": {
+      "ai_slot": null,
+      "chassis": "W14",
+      "geometry": "mercedes.glb",
+      "license": "",
+      "livery": "mercedes.png",
+      "opener": [
+        "Lewis Hamilton",
+        "George Russell"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 0.671,
+      "source": "",
+      "team": "Mercedes",
+      "team_id": null
+    },
+    "red_bull": {
+      "ai_slot": null,
+      "chassis": "RB19",
+      "geometry": "red_bull.glb",
+      "license": "",
+      "livery": "red_bull.png",
+      "opener": [
+        "Sergio Pérez",
+        "Max Verstappen"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 0.0,
+      "source": "",
+      "team": "Red Bull Racing",
+      "team_id": null
+    },
+    "silverstone": {
+      "ai_slot": null,
+      "chassis": "AMR23",
+      "geometry": "silverstone.glb",
+      "license": "",
+      "livery": "silverstone.png",
+      "opener": [
+        "Fernando Alonso",
+        "Lance Stroll"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 0.53,
+      "source": "",
+      "team": "Aston Martin",
+      "team_id": null
+    },
+    "williams": {
+      "ai_slot": null,
+      "chassis": "FW45",
+      "geometry": "williams.glb",
+      "license": "",
+      "livery": "williams.png",
+      "opener": [
+        "Alexander Albon",
+        "Logan Sargeant"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 1.954,
+      "source": "",
+      "team": "Williams",
+      "team_id": null
+    }
+  },
+  "year": 2023
+}

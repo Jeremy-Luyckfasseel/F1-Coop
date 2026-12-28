@@ -1,0 +1,142 @@
+{
+  "addons/custom-grid-size/db/grid.json": {
+    "git": "c583c86ee94953fb9207da2e0c98decd4cebf214",
+    "sha256": "d68b599996c23fcd952d6d4bfb30e0f91b3328e80629cd6429b411a818c290cc"
+  },
+  "addons/custom-grid-size/swofty.json": {
+    "git": "997efb7a0e8c1c20a3ac07a0332117db6dd548be",
+    "sha256": "d2fa83108f69f1e402c3a7bad0ab7026f88fa2984d391ceeba2b432b7cbc5bd8"
+  },
+  "addons/custom-grid-size/tracks/abu_dhabi.json": {
+    "git": "64d6525da269a8642d1e4eea54f0af927943da5e",
+    "sha256": "a3ee6843dd3e5132b45d20f1b0a19968b492e5575e39500c856eea1f0d28b21a"
+  },
+  "addons/custom-grid-size/tracks/austria.json": {
+    "git": "2324cbde3f3e3083a3e8001d4abe34bf024c811b",
+    "sha256": "6767f28371afd724068e50c2652b44909f3441b5ae2b4c5550eb5767322851ca"
+  },
+  "addons/custom-grid-size/tracks/austria_reverse.json": {
+    "git": "290d3440309b142af39ec3b6ab05f4839aa28524",
+    "sha256": "561c8c319fef7c78a96fe327ef94255f77d5db4514489de0db1d4d3abacb6190"
+  },
+  "addons/custom-grid-size/tracks/bahrain.json": {
+    "git": "32de50b95a4e7efae7c5b23c15710c9da9963aba",
+    "sha256": "970a4f695b8def7ab77a830e4806df86053a7b5e150a758d25539ad5edd761a3"
+  },
+  "addons/custom-grid-size/tracks/baku.json": {
+    "git": "8d7544cd0ddf853879f1441e59b661951e809f4e",
+    "sha256": "c24ddddefa2784278f151b713286fcb04a2daca9d218ee16874656fc39731649"
+  },
+  "addons/custom-grid-size/tracks/brazil.json": {
+    "git": "ad7745b7c99c66a039a6954f88940c33b52eed72",
+    "sha256": "e7d45100b9f1fe439a4727e8af17c52388cad61dcee68fb05fc06facbadd1c9b"
+  },
+  "addons/custom-grid-size/tracks/catalunya.json": {
+    "git": "b687cefaac05038d00e3a10665e506a2ccd9852e",
+    "sha256": "11ecad7d82d406fc62d050c269329aea677dd0c2f656a36607d07d120f5a732e"
+  },
+  "addons/custom-grid-size/tracks/hungaroring.json": {
+    "git": "16b51bcd445d1fd1c07597cfbd03242a4a29edff",
+    "sha256": "d3adebf8d3bd6734f20d4d2626ffcaeb32a3fe5a6934379f621f2a2d3e64f936"
+  },
+  "addons/custom-grid-size/tracks/imola.json": {
+    "git": "95bd9023bccf4f591ccc6e2ee52ac980969c196a",
+    "sha256": "d0db32d87fa0dde6d3ab65fbc9981b66ee99001553770ad97e3d0ccb5bcaecc2"
+  },
+  "addons/custom-grid-size/tracks/jeddah.json": {
+    "git": "f006fd19199d391cd054ee348861301e45cf856b",
+    "sha256": "bf2decda9d1d8a726d23bd45cd5aa958cbd26bd68db608f89ed761d1992eba63"
+  },
+  "addons/custom-grid-size/tracks/las_vegas.json": {
+    "git": "360b0f523d14f7e32bcc6e34197bab401bac6f5f",
+    "sha256": "2a8970ba4ef41afc95d3be9efdb229f5295a83cef761314f2b43bfdb35838012"
+  },
+  "addons/custom-grid-size/tracks/losail.json": {
+    "git": "0715de6515e04dc2574b03115cd537fefd1c523e",
+    "sha256": "341c5f3dbb65eb76822e5f8f337a574a78402c995fe55512389abae4d533c53e"
+  },
+  "addons/custom-grid-size/tracks/madrid.json": {
+    "git": "fd00ab6d96912010de32543faf352e3998e89a75",
+    "sha256": "8ca753454d6ad91c56d355463bcbdef0e5279a6d4941536952f0724b8db0a2c5"
+  },
+  "addons/custom-grid-size/tracks/melbourne.json": {
+    "git": "b0e8e2cdd9ab77ba40ed97eb78499cc47200e923",
+    "sha256": "5c98c7424277a50fdd3b6cd933fa3c495afbef036775c106d317fdff8e3077bd"
+  },
+  "addons/custom-grid-size/tracks/mexico.json": {
+    "git": "71ea7a825c93b64cd60dba402461328875b6c1ad",
+    "sha256": "9ca4693a2f20c354fedf402be7651497e5e0846dc926f0f79da55a25744247e4"
+  },
+  "addons/custom-grid-size/tracks/miami.json": {
+    "git": "83dea6af470fa48d141000cdd4a384a8f88f0778",
+    "sha256": "650e617cacd7f0a7729c4dc9139e9736a399fd08fc0c8f13b15caf5e078bf3f0"
+  },
+  "addons/custom-grid-size/tracks/monaco.json": {
+    "git": "43888bf9d4cfc819d445075751ace0de3349e133",
+    "sha256": "624807a0051db4ed0324456e21aa20ab187d0e671a9475bd77039207379c86cd"
+  },
+  "addons/custom-grid-size/tracks/montreal.json": {
+    "git": "c4e31acbb488c9a604ae96e8d0a00aad11f39883",
+    "sha256": "a2970d452b860e012d29d91a4bed390b72cdd2fd5a640fa17fe7adf375b066e2"
+  },
+  "addons/custom-grid-size/tracks/monza.json": {
+    "git": "1f8fb4a379ea6f0ef938e70291af87f7c03bc0cf",
+    "sha256": "d273162b9b401ceba278502ec3b4fb6f4eb45a4f63f0338f436e9a3cd693a8d1"
+  },
+  "addons/custom-grid-size/tracks/shanghai.json": {
+    "git": "563795c7caa3f26417cabaf2e3e09a9d9d2c45c3",
+    "sha256": "ceb16d8f6894e96e4ce6488a43c7ce3a66bd49f60feb7a16542dc9da08974d97"
+  },
+  "addons/custom-grid-size/tracks/silverstone.json": {
+    "git": "d1cc255bab8d9b40ff24bbd3f51d2e83e4f9495a",
+    "sha256": "478af813d64926f7db48972de178ec83f2507b1fd4d164d1b3c5250960fe6e81"
+  },
+  "addons/custom-grid-size/tracks/silverstone_reverse.json": {
+    "git": "e5f92fd71a41722674d252a24f6a83329b11c3da",
+    "sha256": "8d2aa03d23e26e9c6ac2f861e6156f0cbc7f676ba1ca941fac1a6421b8124bdc"
+  },
+  "addons/custom-grid-size/tracks/singapore.json": {
+    "git": "d095113a82c6371b827f8922d1bc607dc13ef0f4",
+    "sha256": "6adee151f8a9688b93be9b841f6e7299cf7a5c4a76954e0e87771ff9d49a1d16"
+  },
+  "addons/custom-grid-size/tracks/spa_francorchamps.json": {
+    "git": "87e929d4ac09d025dc1f902e1346b92fbf6155f1",
+    "sha256": "d4a779a7d3d2642a5f7a70935d9fe0120be90cd2de2e6cf729c4196c56ae3d25"
+  },
+  "addons/custom-grid-size/tracks/suzuka.json": {
+    "git": "196de125bfa07a15081abd9d720e3e6e9d012cde",
+    "sha256": "fb96153637095f03aa7aa64e891ecd39ff0f22cd11c35d7d8f917decb40795a1"
+  },
+  "addons/custom-grid-size/tracks/texas.json": {
+    "git": "4b84d789443d02acc37a0f62b6f7631f3bfbdbec",
+    "sha256": "3600b820aae4560e0b4759cd7db76cf0a6c5b40a49201db4c3adf2d7839c89a8"
+  },
+  "addons/custom-grid-size/tracks/zandvoort.json": {
+    "git": "527b0f023abe45ab8e49a65c0aca8879d749528f",
+    "sha256": "11a2fd062c67e21a25a50c17c5567ae1fd34728535dbc6d21d7a246c5f7307b1"
+  },
+  "addons/custom-grid-size/tracks/zandvoort_reverse.json": {
+    "git": "d81ec734e594861734169fcab38088fe0b4b1cd2",
+    "sha256": "8c1b8e77dd12e377baa4003ca693c8066d53a0ba4f4b9742099417b97f3fdffa"
+  },
+  "native/test/tracks/fixture/expected/bahrain24.json": {
+    "git": "fabbb7867f88b0c127d07e2e1320a392006f9b67",
+    "sha256": "a9acb4525f08a6c4bcd23fd8e77b2a119019ddcb8475f5a12bc280543b801695"
+  },
+  "native/test/tracks/fixture/expected/delhi.json": {
+    "git": "460c960567a6bf1bce422d07302b9467893352d1",
+    "sha256": "7fddc2c5afb4c90e9058ba8df649cff749380289e1e5fe3b17fb67b2c2f3aeda"
+  },
+  "native/test/tracks/fixture/expected/okayama.json": {
+    "git": "4145b64116ecca7436bf18f4198f77a629bf0516",
+    "sha256": "c3cec13b3040b6f1aa34d41d2adca6ce469e6b13ff607dfb57062cbed14e65c5"
+  },
+  "native/test/tracks/fixture/expected/pictures.json": {
+    "git": "b2f7bc1a0482c9573efcd85fcd83089be5d4af93",
+    "sha256": "49cf8a5dfecc2bccc9015146be630e57c0bd719274912daef49eefd954741aae"
+  },
+  "native/test/tracks/fixture/tracks.tsv": {
+    "git": "c048e54e0fbd6cb8c568ba710c1cd3e5ee210a7f",
+    "sha256": "c001e02d6fbecf5582ff85e23d35f33190e22b2d2b3d6761b6c96b389ed7f818"
+  }
+}

@@ -1,0 +1,182 @@
+{
+  "schema": "original-v1",
+  "teams": {
+    "enstone": {
+      "ai_slot": null,
+      "chassis": "R.S.16",
+      "geometry": "enstone.glb",
+      "license": "",
+      "livery": "enstone.png",
+      "opener": [
+        "Kevin Magnussen",
+        "Jolyon Palmer"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 4.06,
+      "source": "",
+      "team": "Renault",
+      "team_id": null
+    },
+    "faenza": {
+      "ai_slot": null,
+      "chassis": "STR11",
+      "geometry": "faenza.glb",
+      "license": "",
+      "livery": "faenza.png",
+      "opener": [
+        "Carlos Sainz",
+        "Max Verstappen"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 1.845,
+      "source": "",
+      "team": "Toro Rosso",
+      "team_id": null
+    },
+    "ferrari": {
+      "ai_slot": null,
+      "chassis": "SF16-H",
+      "geometry": "ferrari.glb",
+      "license": "",
+      "livery": "ferrari.png",
+      "opener": [
+        "Sebastian Vettel",
+        "Kimi Räikkönen"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 0.597,
+      "source": "",
+      "team": "Ferrari",
+      "team_id": null
+    },
+    "haas": {
+      "ai_slot": null,
+      "chassis": "VF-16",
+      "geometry": "haas.glb",
+      "license": "",
+      "livery": "haas.png",
+      "opener": [
+        "Romain Grosjean",
+        "Esteban Gutiérrez"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 3.169,
+      "source": "",
+      "team": "Haas",
+      "team_id": null
+    },
+    "hinwil": {
+      "ai_slot": null,
+      "chassis": "C35",
+      "geometry": "hinwil.glb",
+      "license": "",
+      "livery": "hinwil.png",
+      "opener": [
+        "Marcus Ericsson",
+        "Felipe Nasr"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 3.74,
+      "source": "",
+      "team": "Sauber",
+      "team_id": null
+    },
+    "manor": {
+      "ai_slot": null,
+      "chassis": "MRT05",
+      "geometry": "manor.glb",
+      "license": "",
+      "livery": "manor.png",
+      "opener": [
+        "Pascal Wehrlein",
+        "Rio Haryanto"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 5.096,
+      "source": "",
+      "team": "Manor",
+      "team_id": null
+    },
+    "mclaren": {
+      "ai_slot": null,
+      "chassis": "MP4-31",
+      "geometry": "mclaren.glb",
+      "license": "",
+      "livery": "mclaren.png",
+      "opener": [
+        "Fernando Alonso",
+        "Jenson Button"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 2.728,
+      "source": "",
+      "team": "McLaren",
+      "team_id": null
+    },
+    "mercedes": {
+      "ai_slot": null,
+      "chassis": "W07",
+      "geometry": "mercedes.glb",
+      "license": "",
+      "livery": "mercedes.png",
+      "opener": [
+        "Lewis Hamilton",
+        "Nico Rosberg"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 0.0,
+      "source": "",
+      "team": "Mercedes",
+      "team_id": null
+    },
+    "red_bull": {
+      "ai_slot": null,
+      "chassis": "RB12",
+      "geometry": "red_bull.glb",
+      "license": "",
+      "livery": "red_bull.png",
+      "opener": [
+        "Daniel Ricciardo",
+        "Daniil Kvyat"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 1.521,
+      "source": "",
+      "team": "Red Bull Racing",
+      "team_id": null
+    },
+    "silverstone": {
+      "ai_slot": null,
+      "chassis": "VJM09",
+      "geometry": "silverstone.glb",
+      "license": "",
+      "livery": "silverstone.png",
+      "opener": [
+        "Sergio Pérez",
+        "Nico Hülkenberg"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 2.285,
+      "source": "",
+      "team": "Force India",
+      "team_id": null
+    },
+    "williams": {
+      "ai_slot": null,
+      "chassis": "FW38",
+      "geometry": "williams.glb",
+      "license": "",
+      "livery": "williams.png",
+      "opener": [
+        "Felipe Massa",
+        "Valtteri Bottas"
+      ],
+      "permission": null,
+      "qualifying_gap_percent": 1.607,
+      "source": "",
+      "team": "Williams",
+      "team_id": null
+    }
+  },
+  "year": 2016
+}

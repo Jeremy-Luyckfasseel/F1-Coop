@@ -1,0 +1,24 @@
+{
+  "author": "Test fixture",
+  "compat": {
+    "game": "f1_25"
+  },
+  "id": "swofty.swofty-seasons-2016-real",
+  "kind": [
+    "files",
+    "erp"
+  ],
+  "name": "Synthetic registry example only",
+  "requires": [
+    {
+      "id": "swofty.core",
+      "version": ">=0.2.13"
+    },
+    {
+      "id": "swofty.swofty-seasons-2016",
+      "version": ">=1.0.9"
+    }
+  ],
+  "schema_version": 1,
+  "version": "1.0.7"
+}

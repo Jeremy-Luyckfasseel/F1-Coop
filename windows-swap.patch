@@ -1,0 +1,110 @@
+diff --git a/packages/core/src/update.rs b/packages/core/src/update.rs
+index 508b6b0..d08d2a1 100644
+--- a/packages/core/src/update.rs
++++ b/packages/core/src/update.rs
+@@ -595,12 +595,27 @@ struct Swap {
+     saved: Option<PathBuf>,
+ }
+ 
++// Windows can hold a non-sharing handle while starting the old process.
++// Retry a sharing violation briefly, without changing file permissions.
++fn swap_rename(from: &Path, to: &Path) -> std::io::Result<()> {
++    #[cfg(windows)]
++    for ms in [4, 8, 16, 32, 64, 128] {
++        match std::fs::rename(from, to) {
++            Err(e) if e.raw_os_error() == Some(32) => {
++                std::thread::sleep(std::time::Duration::from_millis(ms))
++            }
++            result => return result,
++        }
++    }
++    std::fs::rename(from, to)
++}
++
+ fn swap(new: Option<&Path>, target: &Path, saved: &Path) -> std::io::Result<Swap> {
+     let had = target.symlink_metadata().is_ok();
+     if had {
+         std::fs::create_dir_all(saved.parent().expect("under the staging folder"))?;
+         if cfg!(windows) || new.is_none() {
+-            std::fs::rename(target, saved)?;
++            swap_rename(target, saved)?;
+         } else if std::fs::hard_link(target, saved).is_err() {
+             std::fs::copy(target, saved)?;
+         }
+@@ -615,10 +630,10 @@ fn swap(new: Option<&Path>, target: &Path, saved: &Path) -> std::io::Result<Swap
+     let moved = target
+         .parent()
+         .map_or(Ok(()), std::fs::create_dir_all)
+-        .and_then(|_| std::fs::rename(new, target));
++        .and_then(|_| swap_rename(new, target));
+     if let Err(e) = moved {
+         if had && cfg!(windows) {
+-            std::fs::rename(saved, target).ok();
++            swap_rename(saved, target).ok();
+         }
+         return Err(e);
+     }
+@@ -806,15 +821,24 @@ mod tests {
+     #[test]
+     fn the_package_version_meets_swoftys_launcher_requirements() {
+         let v = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+-        assert!(v.pre.is_empty(), "a pre-release would fail every `>=` requirement: {v}");
++        assert!(
++            v.pre.is_empty(),
++            "a pre-release would fail every `>=` requirement: {v}"
++        );
+         assert!(v.build.as_str().starts_with("f1mp."), "{v}");
+         let upstream = Version::new(v.major, v.minor, v.patch);
+         for req in [format!(">={upstream}"), "^1.7.6".into(), format!("={upstream}")] {
+-            assert!(semver::VersionReq::parse(&req).unwrap().matches(&v), "{v} must meet {req}");
++            assert!(
++                semver::VersionReq::parse(&req).unwrap().matches(&v),
++                "{v} must meet {req}"
++            );
+         }
+         assert!(parse_version(&format!("v{v}")).unwrap() == v);
+-        let next = Version::parse(&format!("{upstream}+f1mp.{}", 1 + v.build.as_str()[5..].parse::<u32>().unwrap()))
+-            .unwrap();
++        let next = Version::parse(&format!(
++            "{upstream}+f1mp.{}",
++            1 + v.build.as_str()[5..].parse::<u32>().unwrap()
++        ))
++        .unwrap();
+         assert!(next > v, "our next release on the same upstream version is newer");
+         assert!(!DISPLAY_VERSION.is_empty());
+     }
+@@ -1139,6 +1163,34 @@ mod tests {
+         std::fs::remove_dir_all(&dir).ok();
+     }
+ 
++    #[cfg(windows)]
++    #[test]
++    fn swap_waits_for_a_transient_windows_sharing_violation() {
++        use std::os::windows::fs::OpenOptionsExt;
++        let dir = temp("sharing");
++        let (old, new, saved) = (dir.join("old.txt"), dir.join("new.txt"), dir.join("saved.txt"));
++        write(&old, "previous");
++        write(&new, "next");
++        let lock = std::fs::OpenOptions::new()
++            .read(true)
++            .share_mode(0)
++            .open(&old)
++            .unwrap();
++        assert_eq!(
++            std::fs::rename(&old, &saved).unwrap_err().raw_os_error(),
++            Some(32)
++        );
++        let release = std::thread::spawn(move || {
++            std::thread::sleep(std::time::Duration::from_millis(32));
++            drop(lock);
++        });
++        swap(Some(&new), &old, &saved).unwrap();
++        release.join().unwrap();
++        assert_eq!(read(&old), "next");
++        assert_eq!(read(&saved), "previous");
++        std::fs::remove_dir_all(&dir).ok();
++    }
++
+     #[test]
+     fn an_install_root_that_is_or_holds_the_data_folder_is_refused() {
+         let dir = temp("refuse");

@@ -1,0 +1,10 @@
+.ruff_cache/
+__pycache__/
+*.log
+*.sqlite*
+*.key
+*.secret
+local/
+dist/
+private/
+f1-multiplayer/

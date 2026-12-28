@@ -1,0 +1,14 @@
+{
+  "author": "Test fixture",
+  "compat": {
+    "game": "f1_25"
+  },
+  "id": "swofty.core",
+  "kind": [
+    "native"
+  ],
+  "name": "Synthetic registry example only",
+  "requires": [],
+  "schema_version": 1,
+  "version": "0.2.13"
+}
