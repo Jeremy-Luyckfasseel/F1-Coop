@@ -295,7 +295,7 @@ class Pair(Folder):
 
         with mock.patch.object(packs, "installed", lambda *_: {"f1coop.upgrades": "1.2025.1+x"}), mock.patch.object(pc, "game_build", lambda: ["steam", 7]):
             until(lambda: all(self.view(app)["status"].get(app.link.me, {}).get("build") == ["steam", 7] for app in (self.host, self.guest)))
-            self.assertEqual(self.view(self.host)["status"]["guest"]["upgrades"], "1.2025.1+x")
+            until(lambda: self.view(self.host)["status"].get("guest", {}).get("upgrades") == "1.2025.1+x")
             self.host.settings["upgrades_build"] = ["steam", 6]
             self.assertTrue(self.view(self.host)["rebuilt"])
 
