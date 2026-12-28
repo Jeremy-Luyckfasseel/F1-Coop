@@ -21,7 +21,12 @@ Version 1.3.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308)
 
 ## Checked over the real internet
 
-Two of GitHub's computers found each other with only the invite code, through the real ntfy.sh and Mosquitto servers. It took 8 to 13 seconds the first time, and about 1.3 seconds for each change after that. Both times the data went through Mosquitto. The direct way, from PC to PC, has only worked on one PC so far.
+Two of GitHub's computers found each other with only the invite code, through the real ntfy.sh and Mosquitto servers.
+
+- **Straight from PC to PC:** worked in one of the runs, within a second. A change then took about 0.2 seconds.
+- **Through the Mosquitto server:** worked every time it was needed. The first connection took 8 to 14 seconds, and a change mostly 1 to 2 seconds.
+
+Which of the two your homes get is still open. The host's router here uses a different port for every connection, which makes the direct way harder.
 
 ## Checked on this PC
 
