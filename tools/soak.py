@@ -514,10 +514,14 @@ class Pair:
 
 def settle(two, count):
     """Whatever is still open for this session, the players decide it together."""
+    natural = time.monotonic() + 12  # what was driven may still be on its way
     for _ in range(40):
         s = two.together()
         if s["events"] > count:
             return s
+        if time.monotonic() < natural:
+            time.sleep(0.5)
+            continue
         for side in two.sides:
             c = side.view()["career"]
             for g in c["held"]:
@@ -605,6 +609,7 @@ def pair(number, seconds):
         print(f"{s['events']} sessions, no problems:", dict(did))
     except BaseException:
         print(f"PROBLEM with {number} after {dict(did)}", *(side.log() for side in two.sides))
+        print("last sessions:", [(e["event"], e.get("source"), e["uids"]) for e in two.host.save().history(3)] if two.host.state["events"] else "none")
         raise
     finally:
         two.stop()

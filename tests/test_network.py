@@ -136,6 +136,18 @@ class Link(Folder):
         self.serve(port)
         self.assertEqual(self.ask("guest")["state"]["players"]["guest"], "Kept")
 
+    def test_who_left_stays_away(self):
+        """The last request can overtake the goodbye."""
+        end = self.server.store.end()
+        self.ask("guest")
+        self.assertTrue(self.server.online()["guest"])
+        self.ask("guest", "leave")
+        self.ask("guest", "mirror", end)
+        self.ask("guest", "status", dict(running=False))
+        self.assertFalse(self.server.online()["guest"])
+        self.ask("guest")
+        self.assertTrue(self.server.online()["guest"])
+
     def fetch(self, copy):
         pieces = 1
         while not copy.add(self.ask("guest", "mirror", copy.end())):

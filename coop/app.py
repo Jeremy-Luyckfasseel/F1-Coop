@@ -1,7 +1,7 @@
 """The app on each PC: keeps the link alive, counts results, restarts the game, serves the window."""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 import json
 import os
 from pathlib import Path
@@ -75,9 +75,11 @@ class App:
         if file.is_file():
             try:
                 self.settings.update(read_settings(file))
-                shutil.copy(file, spare)
+                with suppress(OSError):  # a full disk doesn't stop the app from opening
+                    write_json(spare, self.settings)
             except (ValueError, TypeError):
-                shutil.copy(file, file.with_suffix(".damaged"))
+                with suppress(OSError):
+                    shutil.copy(file, file.with_suffix(".damaged"))
                 try:
                     self.settings.update(read_settings(spare))
                     self.notice("The settings were damaged. F1 Co-op uses the ones from its last start")

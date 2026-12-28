@@ -310,17 +310,22 @@ function typeBox() {
     list.append(r.li);
   }
   number();
+  let sending = false;
+  const cancel = h("button", { type: "button", onclick: () => d.close() }, "Cancel");
   const d = box((d) => h("div", { class: "stack" }, h("h2", {}, `Type in the result of ${session()}`),
     p("Put everyone in finishing order. Type a new position, or use the arrows.", "soft"), list,
     race && h("label", {}, "Fastest lap", h("select", { onchange: (e) => { fastest = e.target.value; } },
       options([["", "Not known"], ...order.map((r) => [r.driver, r.name])]))),
     h("div", { class: "row" }, h("button", { type: "button", class: "main", onclick: async () => {
       if (ui.busy) return;
+      sending = cancel.disabled = true; // it's on its way, so there is nothing to cancel
       delete d.dataset.at; // it stays open until the result has arrived, so nothing has to be typed twice
       await run("typed_result", { at, rows: order.map((r) => ({ driver: r.driver, status: r.status, fastest: r.driver === fastest })) }, () => d.close());
+      sending = cancel.disabled = false;
       if (d.open && C && same(C.at, at)) d.dataset.at = JSON.stringify(at);
       else d.close();
-    } }, "Send result"), h("button", { type: "button", onclick: () => d.close() }, "Cancel"))), true);
+    } }, "Send result"), cancel)), true);
+  d.addEventListener("cancel", (e) => { if (sending) e.preventDefault(); });
   d.dataset.at = JSON.stringify(at);
 }
 
@@ -623,7 +628,7 @@ function offers(m) {
         button("Sign", () => confirmBox(`Sign with ${c.name}?`, `${plural(+read(years, 1), "year")} at ${money(c.salary)} a year. You can't take this back.`, "Sign",
           () => run("sign", { team: c.team, slot: +read(seat, first.slot), years: +read(years, 1) })), "main"),
         !free && !c.agreed && c.patience > 0 && [h("div", { style: "width:110px" }, field(ask, "Ask for ($M)", { type: "number", step: "0.1", min: "0", start: more })),
-          button("Negotiate", () => run("negotiate", { team: c.team, salary: +read(ask, more) }, () => { delete ui.draft[ask]; })),
+          button("Negotiate", () => run("negotiate", { team: c.team, salary: +read(ask, more) }, () => { delete ui.draft[ask]; }), undefined, { id: "talk-" + c.team }),
           h("span", { class: "soft" }, `${plural(c.patience, "try", "tries")} left`)]));
     })));
 }

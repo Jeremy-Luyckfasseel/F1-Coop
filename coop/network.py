@@ -257,8 +257,10 @@ class Server(socketserver.ThreadingTCPServer):
             raise ConnectionError("The host closed the career")
         op, payload = msg["op"], msg["payload"]
         was = self.online()[who]
-        self.seen[who] = time.monotonic()
-        if not was:
+        # These two can arrive just after someone left.
+        if who in self.seen or op not in ("mirror", "status"):
+            self.seen[who] = time.monotonic()
+        if not was and who in self.seen:
             self.wake()
         if op == "show":
             return self.snapshot()

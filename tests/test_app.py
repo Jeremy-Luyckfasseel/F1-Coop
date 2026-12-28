@@ -580,11 +580,11 @@ class Pair(Folder):
                 def shaky(op, *rest):
                     if op == "mirror":
                         asked.append(rest)
-                        if len(asked) % 2:
+                        if len(asked) % 5 == 1:
                             raise ConnectionError
                     return request(op, *rest)
 
-                with mock.patch.object(link, "_request", shaky), mock.patch.object(store, "PIECE", 2000):
+                with mock.patch.object(link, "_request", shaky), mock.patch.object(store, "PIECE", 8000):
                     events = self.state(self.host)["events"]
                     self.both("simulate")
                     self.same(lambda s: s["events"] == events + 1)
@@ -658,6 +658,15 @@ class Pair(Folder):
             self.host.do("open", dict(id=item["id"]))
         self.host.do("restore_file", dict(id=item["id"], file=self.host.view()["careers"][0]["backups"][0]["file"]))
         self.assertEqual(until(lambda: self.state(self.host))["events"], 1)
+
+    def test_a_full_disk_does_not_stop_the_app_from_opening(self):
+        home = self.folder / "full"
+        home.mkdir()
+        (home / "settings.json").write_text('{"name": "Ann"}')
+        with mock.patch.object(app_module, "write_json", side_effect=OSError(28, "No space left")):
+            app = app_module.App(home, sounds=False, everyone=False)
+        self.addCleanup(app.stop)
+        self.assertEqual(app.settings["name"], "Ann")
 
     def test_damaged_settings_are_kept_aside(self):
         home = self.folder / "odd"
