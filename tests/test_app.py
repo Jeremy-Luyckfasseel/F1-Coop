@@ -67,7 +67,7 @@ class Pair(Folder):
         for app in apps or (self.host, self.guest):
             s = self.state(app)
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
-                for data in packets(s, app.link.role, **options):
+                for data in packets(s, app.link.me, **options):
                     out.sendto(data, ("127.0.0.1", app.link.listener.port))
 
     def said(self, app):
@@ -125,7 +125,87 @@ class Pair(Folder):
         self.guest.do("drop_result", dict(uid=held[0]["uid"]))
         self.assertEqual(self.view(self.guest)["held"], [])
 
+    def test_a_race_driven_before_qualifying_was_agreed_still_counts(self):
+        self.race(ai=("guest", "host"), order=["host"])  # watching: never counts
+        for app in (self.host, self.guest):
+            until(lambda: self.view(app)["held"])
+            app.do("drop_result", dict(uid=self.view(app)["held"][0]["uid"]))
+        for app, friend in ((self.host, "guest"), (self.guest, "host")):
+            self.race(app, ai=(friend,))
+            until(lambda: len(self.view(app)["held"]) == 1)
+            self.race(app, kind=15, laps=50, order=["guest"])
+            until(lambda: len(self.view(app)["held"]) == 2)
+        quali = next(g for g in self.view(self.host)["held"] if not g["problem"])
+        self.host.do("send_result", dict(uid=quali["uid"]))
+        until(lambda: self.state(self.guest)["reports"].get("host"))
+        self.guest.do("accept", dict(uid=self.state(self.guest)["reports"]["host"]["uid"]))
+        self.same(lambda s: s["round"] == 2)
+        self.assertEqual(self.state(self.host)["results"]["guest"]["points"], 25)
+        self.assertEqual(self.view(self.host)["held"], [])
+        self.assertEqual(self.view(self.guest)["held"], [])
+
+    def test_a_waiting_result_survives_closing_the_app(self):
+        self.race(self.guest, ai=("host",))
+        until(lambda: self.view(self.guest)["held"])
+        self.host.do("close", {})
+        self.guest.do("close", {})
+        again = self.app("guest")
+        again.settings.update(launch_mods=None)
+        self.host.settings["port"] = again.settings["careers"][0]["port"]
+        self.host.do("open", dict(id=self.host.settings["last"]))
+        again.do("open", dict(id=again.settings["last"]))
+        until(lambda: self.state(again))
+        held = until(lambda: self.view(again)["held"])
+        again.do("send_result", dict(uid=held[0]["uid"]))
+        until(lambda: self.state(self.host)["reports"].get("guest"))
+        self.assertEqual(list((self.folder / "guest/results").rglob("*.json")), [])
+
+    def test_a_full_disk_on_the_host_keeps_the_result(self):
+        import sqlite3
+
+        store = type(self.host.link.server.store)
+        full = mock.patch.object(store, "_save", side_effect=sqlite3.OperationalError("full"))
+        full.start()
+        self.race(self.guest)
+        until(lambda: any("disk full" in t for t in self.said(self.guest)))
+        self.assertTrue(self.guest.link.held)
+        full.stop()
+        until(lambda: self.state(self.host)["reports"].get("guest"))
+
+    def test_typed_result_for_an_earlier_session_is_refused(self):
+        at = self.view(self.host)["at"]
+        rows = [dict(driver=d, status="finished") for d in career.grid(self.state(self.host))]
+        self.both("simulate")
+        self.same(lambda s: s["events"] == 1)
+        with self.assertRaisesRegex(Refused, "moved on"):
+            self.host.do("typed_result", dict(rows=rows, at=at))
+
+    def test_telemetry_comes_back_when_the_port_is_free(self):
+        self.guest.do("close", {})
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            other.bind(("127.0.0.1", 0))
+            self.guest.settings["telemetry_port"] = other.getsockname()[1]
+            self.guest.do("open", dict(id=self.guest.settings["last"]))
+            self.assertIn("Another program", self.view(self.guest)["listener_error"])
+        until(lambda: not self.view(self.guest)["listener_error"])
+        until(lambda: self.state(self.guest))
+        self.race(self.guest)
+        until(lambda: self.state(self.host)["reports"].get("guest"))
+
     # ------------------------------------------------------------ the restart button
+
+    def test_an_old_restart_does_not_close_the_game(self):
+        snap = dict(self.guest.link.snap)
+        s = json.loads(json.dumps(snap["state"])) | dict(restarts=5, restart_how="game")
+        self.guest.link.take(snap | dict(state=s, version=snap["version"] + 1, restart_age=300))
+        until(lambda: any("offline" in t for t in self.said(self.guest)))
+        self.assertEqual((self.started, self.closed), ([], []))
+
+    def test_modded_cars_restart_through_the_launcher(self):
+        self.host.settings["launch_mods"] = "C:\\x\\swofty-launcher.exe"
+        self.host.restart_game(dict(year=2016))
+        self.assertEqual(self.started, ["C:\\x\\swofty-launcher.exe"])
+        self.assertIn("Press Play", self.said(self.host)[-1])
 
     def test_restart_needs_both_and_happens_once_on_each_pc(self):
         self.playing = True
@@ -204,9 +284,21 @@ class Pair(Folder):
         self.guest.do("take_over", dict(id=career_id))
         until(lambda: self.state(self.guest))
         self.assertEqual(self.state(self.guest)["events"], 1)
-        self.assertEqual(self.guest.link.role, "host")
-        code = self.view(self.guest)["invite"]
-        self.assertNotEqual(code, self.code)
+        s = self.state(self.guest)
+        self.assertEqual((self.view(self.guest)["role"], self.view(self.guest)["state"]["me"]), ("host", "guest"))
+        self.assertEqual(s["players"], dict(host="Ann", guest="Ben"))
+        # The old host's PC comes back and joins with the new code, still as the same driver.
+        self.host.do("join", dict(code=self.view(self.guest)["invite"], name="Ann"))
+        until(lambda: self.state(self.host))
+        self.assertEqual(self.view(self.host)["state"]["me"], "host")
+        self.assertEqual(self.state(self.host)["players"], dict(host="Ann", guest="Ben"))
+        self.race(order=["guest", "host"])
+        self.same(lambda s: s["events"] == 2)
+        self.assertEqual(self.state(self.host)["results"]["guest"]["points"], 25)
+        self.guest.do("restore", dict(version=1))
+        self.same(lambda s: s["events"] == 0)
+        with self.assertRaises(Refused):
+            self.host.do("restore", dict(version=2))
 
     def test_backup_becomes_a_new_save(self):
         self.both("simulate")
@@ -243,6 +335,20 @@ class Pair(Folder):
         for op, p in (("nonsense", {}), ("open", dict(id="x")), ("new", {}), ("join", dict(code="F1-x")), ("settings", dict(port="80")), ("settings", dict(launch="C:\\nothing.exe")), ("send_result", {})):
             with self.subTest(op=op), self.assertRaises(Refused):
                 self.host.do(op, p)
+
+    def test_a_damaged_save_is_explained(self):
+        self.both("simulate")
+        self.same(lambda s: s["events"] == 1)
+        item = self.host.link.item
+        self.host.do("close", {})
+        path = self.folder / "host/careers" / item["folder"].replace("\\", "/").rsplit("/", 1)[1] / "career.sqlite"
+        for extra in path.parent.glob("career.sqlite-*"):
+            extra.unlink()
+        path.write_bytes(b"\0" * 9000)
+        with self.assertRaisesRegex(Refused, "damaged"):
+            self.host.do("open", dict(id=item["id"]))
+        self.host.do("restore_file", dict(id=item["id"], file=self.host.view()["careers"][0]["backups"][0]))
+        self.assertEqual(until(lambda: self.state(self.host))["events"], 1)
 
     def test_damaged_settings_are_kept_aside(self):
         home = self.folder / "odd"

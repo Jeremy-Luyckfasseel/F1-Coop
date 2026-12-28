@@ -10,7 +10,7 @@ from urllib.request import ProxyHandler, build_opener
 
 from . import VERSION, pc
 from .app import HOME, App
-from .career import Refused
+from .career import Refused, other
 from .web import Window
 
 PORT = 28520
@@ -32,7 +32,7 @@ def in_use(app, window):
     link = app.link
     if not link or not link.snap:
         return False
-    return bool(link.snap["online"].get("guest" if link.role == "host" else "host"))
+    return bool(link.snap["online"].get(other(link.me)))
 
 
 def main():
@@ -58,6 +58,9 @@ def main():
             app.open_career(last)
         except Refused as exc:
             app.notice(str(exc), "error")
+        except Exception as exc:  # the window has to open, so another save can be chosen
+            app.log_error(exc)
+            app.notice("Your last career couldn't be opened. Continue from a backup", "error")
     if sys.stdout:
         print(f"F1 Co-op {VERSION} on {window.url}", flush=True)
     if not args.no_window:

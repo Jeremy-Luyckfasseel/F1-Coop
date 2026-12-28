@@ -20,7 +20,7 @@ from functools import partial
 from pathlib import Path
 
 from . import VERSION
-from .career import PLAYERS, Refused, Stale, check, digest, encode
+from .career import PLAYERS, Offline, Refused, Stale, check, digest, encode
 from .store import Store
 
 PORT = 28516
@@ -92,6 +92,8 @@ def _exchange(sock, stream, op="show", payload=None, snap=None):
         msg.update(base=snap["version"], career=snap["state"]["career"])
     _send(sock, msg, MAX_REQUEST)
     reply = _receive(stream, MAX_REPLY)
+    if reply.get("later"):
+        raise Offline(reply["error"])
     if "error" in reply:
         raise (Stale if reply.get("stale") else Refused)(reply["error"])
     result = reply["data"]
@@ -110,7 +112,7 @@ class Handler(socketserver.BaseRequestHandler):
             nonlocal actor
             actor = identity
             local = ipaddress.ip_address(self.client_address[0]).is_loopback
-            if actor == "host" and not local:
+            if actor == self.server.here and not local:
                 return b""
             return self.server.keys.get(identity, b"")
 
@@ -132,7 +134,10 @@ class Handler(socketserver.BaseRequestHandler):
                     except Refused as exc:
                         reply = {"error": str(exc), "stale": isinstance(exc, Stale)}
                     except sqlite3.Error:
-                        reply = {"error": "The host couldn't write the save. Is the disk full?"}
+                        reply = {
+                            "error": "The host couldn't write the save. Is the disk full?",
+                            "later": True,
+                        }
                     except (
                         KeyError,
                         IndexError,
@@ -155,8 +160,9 @@ class Server(socketserver.ThreadingTCPServer):
     block_on_close = False
     allow_reuse_address = False
 
-    def __init__(self, address, store, keys):
+    def __init__(self, address, store, keys, here="host"):
         self.keys = keys
+        self.here = here  # the player who sits at this PC
         self.store = store
         self.slots = threading.BoundedSemaphore(24)
         self.news = threading.Condition()
@@ -164,6 +170,8 @@ class Server(socketserver.ThreadingTCPServer):
         self.seen = {}
         self.status = {}
         self.closed = False
+        self.restarts = None
+        self.restarted = 0.0
         super().__init__(address, Handler)
 
     def process_request(self, request, client_address):
@@ -202,7 +210,16 @@ class Server(socketserver.ThreadingTCPServer):
 
     def snapshot(self):
         snap = self.store.read()
-        snap.update(revision=self.revision, online=self.online(), status=self.status)
+        now, restarts = time.monotonic(), snap["state"]["restarts"]
+        if restarts != self.restarts:
+            self.restarted = now if self.restarts is not None else -1e9
+            self.restarts = restarts
+        snap.update(
+            revision=self.revision,
+            online=self.online(),
+            status=self.status,
+            restart_age=now - self.restarted,
+        )
         return snap
 
     def dispatch(self, who, msg):
@@ -248,6 +265,9 @@ class Server(socketserver.ThreadingTCPServer):
             return self.store.history(payload.get("limit", 1000))
         if op == "mirror":
             return self.mirror()
+        check(
+            op != "restore" or who == self.here, "Only the host can go back to an older save"
+        )
         self.store.write(who, msg["career"], msg["base"], op, payload)
         self.wake()
         return self.snapshot()
@@ -274,38 +294,43 @@ def open_server(folder, port=PORT, everyone=True):
         keys["host"] != keys["guest"] and all(len(k) == 32 for k in keys.values()),
         "The invite keys are damaged",
     )
-    return Server(("0.0.0.0" if everyone else "127.0.0.1", port), store, keys)
+    here = json.loads((folder / "keys.json").read_text(encoding="ascii"))["here"]
+    check(here in PLAYERS, "The invite keys are damaged")
+    server = Server(("0.0.0.0" if everyone else "127.0.0.1", port), store, keys, here)
+    server.snapshot()  # an old restart is not news
+    return server
 
 
-def write_keys(folder):
-    keys = {w: secrets.token_hex(32) for w in PLAYERS}
+def write_keys(folder, here):
+    keys = {w: secrets.token_hex(32) for w in PLAYERS} | dict(here=here)
     (Path(folder) / "keys.json").write_text(json.dumps(keys), encoding="ascii")
 
 
 def create(folder, state):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=False)
-    write_keys(folder)
+    write_keys(folder, "host")
     return Store(folder / "career.sqlite").create(state)
 
 
-def adopt(backup, folder):
-    """Continue from a backup or the guest's copy in a new folder, with a new invite code."""
+def adopt(backup, folder, here="host"):
+    """Continue from a backup or the guest's copy in a new folder, with a new invite code.
+    `here` is who plays on this PC: a guest who takes over stays the same driver."""
     folder = Path(folder)
     source = Store(backup)
     check(source.path.is_file(), "That backup doesn't exist")
     folder.mkdir(parents=True, exist_ok=False)
     source.backup(folder / "career.sqlite")
-    write_keys(folder)
+    write_keys(folder, here)
     return Store(folder / "career.sqlite").verify()
 
 
 # ---------------------------------------------------------------- invite codes
 
 
-def invite(key, addresses, port):
-    """F1-XXXXX-...: the guest key, the port, the host's addresses and a checksum."""
-    raw = bytes([1]) + key + struct.pack("!H", port)
+def invite(key, addresses, port, who="guest"):
+    """F1-XXXXX-...: who joins, their key, the port, the host's addresses and a checksum."""
+    raw = bytes([1 if who == "guest" else 2]) + key + struct.pack("!H", port)
     for a in addresses[:6]:
         packed = ipaddress.ip_address(a).packed
         raw += bytes([len(packed)]) + packed
@@ -323,7 +348,7 @@ def read_invite(text):
         raw = base64.b32decode(letters + "=" * (-len(letters) % 8))
     except ValueError:
         raise Refused(bad) from None
-    check(len(raw) >= 39 and raw[0] == 1, bad)
+    check(len(raw) >= 39 and raw[0] in (1, 2), bad)
     body, mark = raw[:-4], raw[-4:]
     check(bytes.fromhex(digest(body.hex())[:8]) == mark, bad)
     key, port = body[1:33], struct.unpack("!H", body[33:35])[0]
@@ -333,4 +358,5 @@ def read_invite(text):
         check(size in (4, 16) and at + 1 + size <= len(body), bad)
         addresses.append(str(ipaddress.ip_address(body[at + 1 : at + 1 + size])))
         at += 1 + size
-    return dict(key=key, port=port, addresses=addresses)
+    who = "guest" if raw[0] == 1 else "host"
+    return dict(who=who, key=key, port=port, addresses=addresses)

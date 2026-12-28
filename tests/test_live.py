@@ -137,6 +137,16 @@ class Listening(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "Another program"):
             live.Listener(print, listener.port)
 
+    def test_a_session_the_game_simulated(self):
+        s = career.new("T", "Ann", "Ben")
+        reader = live.Reader()
+        for data in packets(s, "host"):
+            reader.feed(data)
+        game = reader.feed((REAL / "race-simulated-classification.bin").read_bytes())
+        self.assertTrue(game["session"]["simulated"])
+        self.assertIn("simulated", live.right_session("race", game["session"])[0])
+        self.assertIsNone(reader.feed(packets(s, "host")[0]))
+
     def test_every_order_of_packets_works(self):
         import itertools
 

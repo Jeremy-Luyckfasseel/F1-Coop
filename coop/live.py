@@ -123,7 +123,9 @@ class Reader:
         if head is None:
             return None
         fmt, kind, uid, player = head
-        if uid != self.uid:
+        # A session the game simulated sends only its result, without a number of its own.
+        simulated = uid == 0 and kind == 8 and self.session and self.cars
+        if uid != self.uid and not simulated:
             self.uid = uid
             self.session = self.cars = self.result = None
         self.player = player
@@ -141,7 +143,7 @@ class Reader:
         self.done.add(self.mark)
         return dict(
             uid=self.mark,
-            session=self.session,
+            session={**self.session, "simulated": True} if simulated else self.session,
             player=self.player,
             cars=[
                 {**self.cars[i], **row, "index": i}
@@ -170,6 +172,8 @@ def right_session(expected, session):
     code = session["type"]
     kind = KINDS.get(code, "unknown")
     wanted = expected.replace("_", " ")
+    if session.get("simulated"):
+        return [f"The game simulated this session. Count it as the {wanted}?"]
     if expected in ("qualifying", "sprint_qualifying"):
         if kind == expected:
             return []
@@ -270,7 +274,7 @@ def match(game, ctx, grid, who):
                     penalty_s=0,
                 )
             )
-    if session["type"] in RACES:
+    if session["type"] in RACES and not session.get("simulated"):
         done = rows[0]["laps"]
         if rows[0]["status"] != "finished" or done < session["laps"]:
             notes.append(f"The race stopped after {done} of {session['laps']} laps.")

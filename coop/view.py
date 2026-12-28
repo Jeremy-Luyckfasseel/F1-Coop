@@ -252,10 +252,10 @@ def market(s, me):
                 chassis=teams[team]["chassis"],
                 rank=order.index(team) + 1,
                 salary=offer["salary"]
-                if offer
+                if not free
                 else career.salary_for(s, year, team, s["driver"][me]["acclaim"]),
-                patience=offer["patience"] if offer else 0,
-                agreed=offer["agreed"] if offer else True,
+                patience=0 if free else offer["patience"],
+                agreed=free or offer["agreed"],
                 seats=[
                     dict(slot=i, driver=lineup[team][i]) for i in career.free_slots(s, me, team)
                 ],

@@ -23,7 +23,7 @@ class Link(Folder):
         network.create(self.home, career.new("T", "Ann", "Ben"))
         self.serve()
         keys = json.loads((self.home / "keys.json").read_text())
-        self.keys = {w: bytes.fromhex(k) for w, k in keys.items()}
+        self.keys = {w: bytes.fromhex(k) for w, k in keys.items() if w != "here"}
 
     def serve(self, port=0):
         self.server = network.open_server(self.home, port, everyone=False)
@@ -146,7 +146,8 @@ class Invites(unittest.TestCase):
         for found in ([], ["100.64.1.2"], ["192.168.1.5", "2a02:1810::1", "100.100.1.1"]):
             code = network.invite(key, found, 28516)
             for text in (code, code.lower(), f"  {code}\n", code.replace("-", " ")):
-                self.assertEqual(network.read_invite(text), dict(key=key, port=28516, addresses=found))
+                self.assertEqual(network.read_invite(text), dict(who="guest", key=key, port=28516, addresses=found))
+            self.assertEqual(network.read_invite(network.invite(key, found, 1, "host"))["who"], "host")
 
     def test_mistakes_are_caught(self):
         code = network.invite(bytes(range(32)), ["100.64.1.2"], 28516)

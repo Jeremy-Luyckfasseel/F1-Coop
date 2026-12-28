@@ -293,6 +293,32 @@ class Contracts(unittest.TestCase):
         self.assertIn("mercedes", high["offers"]["host"])
         self.assertNotIn("mercedes", low["offers"]["host"])
 
+    def test_a_team_that_walked_away_stays_away_this_year(self):
+        s = start(2018, last=2020)
+        while not s["offers"]:
+            both(s, "simulate")
+        team = next(iter(s["offers"]["host"]))
+        s["driver"]["host"]["acclaim"] = 100.0
+        career.open_window(s)
+        for _ in range(3):
+            if team in s["offers"]["host"]:
+                apply(s, "host", "negotiate", dict(team=team, salary=199))
+        self.assertIn(["host", team], s["walked"])
+        while s["phase"] == "weekend":
+            both(s, "simulate")
+        self.assertNotIn(team, s["offers"]["host"])
+
+    def test_free_contracts_pay_what_the_window_shows(self):
+        from coop import view
+
+        s = start(2018, last=2020, contracts="free")
+        while s["phase"] == "weekend":
+            both(s, "simulate")
+        s["driver"]["host"]["acclaim"] = 77.0
+        shown = view.build(s, "host")["market"]["choices"][2]
+        apply(s, "host", "sign", dict(team=shown["team"], slot=0, years=1))
+        self.assertEqual(s["next"]["host"]["salary"], shown["salary"])
+
     def test_negotiation(self):
         s = self.winter()
         team = next(iter(s["offers"]["host"]))

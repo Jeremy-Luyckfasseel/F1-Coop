@@ -7,7 +7,7 @@ const PAGES = [["race", "Race weekend"], ["car", "Car upgrades"], ["contracts", 
   ["standings", "Standings"], ["season", "Season"], ["settings", "Settings"]];
 const KINDS = { qualifying: "Qualifying", sprint_qualifying: "Sprint qualifying", sprint: "Sprint", race: "Race" };
 const OUT = { finished: "Finished", dnf: "Didn't finish", dsq: "Disqualified", nc: "Not classified", retired: "Retired", dns: "Didn't start" };
-const ui = { page: "race", draft: {}, busy: false, seen: new Set(), log: null, saves: null };
+const ui = { page: "race", draft: {}, busy: false, seen: new Set(), log: null, saves: null, open: {} };
 let V = null, C = null, S = null, lost = false;
 
 // ------------------------------------------------------------ small helpers
@@ -46,7 +46,10 @@ function field(id, title, props = {}, hint) {
   const value = ui.draft[id] ?? start;
   const el = h(tag, { id, ...rest, value: tag === "select" ? undefined : value,
     oninput: (e) => { ui.draft[id] = e.target.value; } }, kids);
-  if (tag === "select") el.value = value;
+  if (tag === "select") {
+    el.value = value;
+    if (el.selectedIndex < 0) { delete ui.draft[id]; el.value = start; } // that choice is gone
+  }
   return h("label", { for: id }, title, el, hint && h("span", { class: "soft" }, hint));
 }
 const read = (id, start = "") => ui.draft[id] ?? start;
@@ -66,7 +69,7 @@ async function run(op, payload = {}, after) {
   ui.busy = true;
   draw();
   try {
-    const sent = C && C.at ? { ...payload, at: C.at } : payload;
+    const sent = C && C.at ? { at: C.at, ...payload } : payload;
     const data = await call(op, sent);
     if (after) after(data);
   } catch (e) {
@@ -97,6 +100,13 @@ function take(next) {
   const before = S;
   V = next; C = next.career; S = C && C.state;
   if (before && S && (before.events !== S.events || before.id !== S.id)) { ui.log = null; ui.saves = null; }
+  if (before && S && (before.year !== S.year || before.round !== S.round))
+    for (const k of Object.keys(ui.draft)) if (/^[oc]-/.test(k)) delete ui.draft[k];
+  for (const d of document.querySelectorAll("dialog[data-at]")) if (!C || !same(C.at, JSON.parse(d.dataset.at))) {
+    d.close();
+    d.remove();
+    toast("The career moved on, so that result is no longer needed");
+  }
   if (!!before !== !!S) ui.page = "race";
   for (const n of V.notices) if (!ui.seen.has(n.id)) { ui.seen.add(n.id); toast(n.text, n.kind); }
   draw();
@@ -110,20 +120,23 @@ function toast(text, kind) {
 // ------------------------------------------------------------ drawing
 
 function draw() {
-  const active = document.activeElement;
-  const keep = active && active.id && $("page").contains(active)
-    ? [active.id, active.selectionStart, active.selectionEnd] : null;
+  // Everything is drawn again, so remember where the keyboard was and what was folded open.
+  const active = document.activeElement, area = active && active.closest("#top, #tabs, #asks, #page");
+  const twins = (el) => [...$(area.id).querySelectorAll(el.tagName)].filter((x) => x.id === active.id && (el.tagName !== "BUTTON" || x.textContent === active.textContent));
+  const keep = area && [twins(active).indexOf(active), active.selectionStart, active.selectionEnd];
+  for (const d of $("page").querySelectorAll("details")) ui.open[d.firstChild.textContent] = d.open;
   $("top").replaceChildren(...top_());
   $("tabs").replaceChildren(...(S ? PAGES.map(([id, name]) => h("button", { type: "button",
     "aria-current": ui.page === id ? "page" : null, onclick: () => { ui.page = id; draw(); scrollTo(0, 0); } }, name)) : []));
   $("asks").replaceChildren(...asks());
   const page = lost ? gone() : !V ? p("Opening") : !C ? home() : !S ? connecting() : pages[ui.page]();
   $("page").replaceChildren(...[page].flat());
+  for (const d of $("page").querySelectorAll("details")) d.open = ui.open[d.firstChild.textContent] ?? d.open;
   if (keep) {
-    const el = $(keep[0]);
+    const el = twins(active)[keep[0]];
     if (el) {
       el.focus({ preventScroll: true });
-      try { if (keep[1] !== null) el.setSelectionRange(keep[1], keep[2]); } catch { /* not a text field */ }
+      try { if (keep[1] !== null && keep[1] !== undefined) el.setSelectionRange(keep[1], keep[2]); } catch { /* not a text field */ }
     }
   }
 }
@@ -231,8 +244,7 @@ function home() {
 
 function box(fill, wide) {
   const d = h("dialog", { style: wide ? "width:min(760px,94vw)" : null });
-  const paint = () => d.replaceChildren(...[fill(d, paint)].flat());
-  paint();
+  d.append(fill(d));
   d.addEventListener("close", () => d.remove());
   document.body.append(d);
   d.showModal();
@@ -257,24 +269,43 @@ function typeBox() {
   const race = ["race", "sprint"].includes(S.sessions[S.index]);
   const order = S.grid.flatMap((t) => t.drivers).map((d) => ({ driver: d.id, name: d.name, number: d.number, status: "finished" }));
   let fastest = "";
-  const move = (i, to) => { const [x] = order.splice(i, 1); order.splice(Math.max(0, Math.min(order.length, to)), 0, x); };
-  box((d, paint) => h("div", { class: "stack" }, h("h2", {}, `Type in the result of ${session()}`),
-    p("Put everyone in finishing order. Type a new position, or use the arrows.", "soft"),
-    h("ol", { class: "order" }, order.map((r, i) => h("li", { class: r.driver === "host" || r.driver === "guest" ? r.driver : "" },
-      h("span", { class: "num" }, i + 1), h("span", {}, r.name),
-      race ? h("select", { "aria-label": `${r.name}, status`, value: r.status, onchange: (e) => { r.status = e.target.value; } },
-        options(Object.entries(OUT))) : h("span"),
-      h("span", { class: "row", style: "gap:4px;flex-wrap:nowrap" },
-        h("input", { "aria-label": `${r.name}, position`, style: "width:56px;padding:4px 6px", inputmode: "numeric", value: String(i + 1),
-          onchange: (e) => { const to = parseInt(e.target.value, 10); if (to >= 1) move(i, to - 1); paint(); } }),
-        h("button", { type: "button", "aria-label": `Move ${r.name} up`, disabled: i === 0, onclick: () => { move(i, i - 1); paint(); } }, "▲"),
-        h("button", { type: "button", "aria-label": `Move ${r.name} down`, disabled: i === order.length - 1, onclick: () => { move(i, i + 1); paint(); } }, "▼"))))),
-    race && h("label", {}, "Fastest lap", h("select", { value: fastest, onchange: (e) => { fastest = e.target.value; } },
+  const at = C.at, list = h("ol", { class: "order" });
+  const number = () => order.forEach((r, i) => {
+    r.num.textContent = r.input.value = i + 1;
+    r.up.disabled = i === 0;
+    r.down.disabled = i === order.length - 1;
+  });
+  // Only the moved row changes place, so a click on another button isn't lost.
+  const move = (r, to) => {
+    const active = document.activeElement;
+    order.splice(order.indexOf(r), 1);
+    order.splice(Math.max(0, Math.min(order.length, to)), 0, r);
+    r.li.remove();
+    list.insertBefore(r.li, list.children[order.indexOf(r)] || null);
+    number();
+    if (r.li.contains(active)) (active.disabled ? r.input : active).focus();
+  };
+  for (const r of order) {
+    r.num = h("span", { class: "num" });
+    r.input = h("input", { "aria-label": `${r.name}, position`, style: "width:56px;padding:4px 6px", inputmode: "numeric",
+      onchange: () => { const to = parseInt(r.input.value, 10); if (to >= 1) move(r, to - 1); else number(); } });
+    r.up = h("button", { type: "button", "aria-label": `Move ${r.name} up`, onclick: () => move(r, order.indexOf(r) - 1) }, "▲");
+    r.down = h("button", { type: "button", "aria-label": `Move ${r.name} down`, onclick: () => move(r, order.indexOf(r) + 1) }, "▼");
+    r.li = h("li", { class: r.driver === "host" || r.driver === "guest" ? r.driver : "" }, r.num, h("span", {}, r.name),
+      race ? h("select", { "aria-label": `${r.name}, status`, onchange: (e) => { r.status = e.target.value; } }, options(Object.entries(OUT))) : h("span"),
+      h("span", { class: "row", style: "gap:4px;flex-wrap:nowrap" }, r.input, r.up, r.down));
+    list.append(r.li);
+  }
+  number();
+  const d = box((d) => h("div", { class: "stack" }, h("h2", {}, `Type in the result of ${session()}`),
+    p("Put everyone in finishing order. Type a new position, or use the arrows.", "soft"), list,
+    race && h("label", {}, "Fastest lap", h("select", { onchange: (e) => { fastest = e.target.value; } },
       options([["", "Not known"], ...order.map((r) => [r.driver, r.name])]))),
     h("div", { class: "row" }, h("button", { type: "button", class: "main", onclick: () => {
       d.close();
-      run("typed_result", { rows: order.map((r) => ({ driver: r.driver, status: r.status, fastest: r.driver === fastest })) });
+      run("typed_result", { at, rows: order.map((r) => ({ driver: r.driver, status: r.status, fastest: r.driver === fastest })) });
     } }, "Send result"), h("button", { type: "button", onclick: () => d.close() }, "Cancel"))), true);
+  d.dataset.at = JSON.stringify(at);
 }
 
 // ------------------------------------------------------------ race weekend
@@ -330,7 +361,7 @@ function circuit() {
   function pick2() { return read("c-track", pick); }
 }
 function checks() {
-  const pc = V.pc, friend = C.status[S.friend] || {}, on = C.online[S.friend], name = S.players[S.friend];
+  const pc = V.pc, friend = C.status[S.friend] || {}, on = C.connected && C.online[S.friend], name = S.players[S.friend];
   const item = (ok, text, note, action) => h("li", {}, h("span", { class: "mark " + (ok ? "ok" : "bad"), "aria-label": ok ? "Ready" : "Not ready" }, ok ? "✓" : "!"),
     h("div", {}, text, note && h("div", { class: "soft" }, note)), action || h("span"));
   const list = [];
@@ -349,7 +380,7 @@ function checks() {
     up.installed === up.wanted ? "This round's upgrades are on the cars" : "This round's upgrades aren't on the cars yet",
     "Optional, and both of you need them. See Car upgrades.", button("Open", () => { ui.page = "car"; draw(); }, "plain")));
   list.push(item(pc.running, pc.running ? "F1 25 is running" : "F1 25 isn't running",
-    on && friend.running ? `${name} has it running` : null, !pc.running && button(S.pack.stock ? "Start F1 25" : "Open Swofty Launcher", () => run("start_game"))));
+    on && friend.running ? `${name} has it running` : null, !pc.running && button(S.pack.stock && !(up.wanted && up.installed === up.wanted) ? "Start F1 25" : "Open Swofty Launcher", () => run("start_game"))));
   return h("section", { class: "stack" }, h("h2", {}, "Before you start"), h("ul", { class: "checks" }, list), setup());
 }
 function setup() {
@@ -367,14 +398,17 @@ function setup() {
   return h("details", { open: S.events === 0 }, h("summary", {}, "How to set up the session in the game"),
     h("ol", { style: "list-style:decimal;padding-left:22px", class: "stack" }, steps.map((s) => h("li", {}, s))));
 }
-function rowsTable(rows, against) {
+const quickest = (rows) => rows.filter((r) => r.best_ms > 0).sort((a, b) => a.best_ms - b.best_ms)[0]?.driver;
+function rowsTable(rows, against, typed) {
+  const fast = quickest(rows), fast_ = against && quickest(against);
   const who = names(), other_ = against && Object.fromEntries(against.map((r) => [r.driver, r]));
   return h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Pos"), h("th", {}, "Driver"),
     against && h("th", {}, S.players[S.friend]), h("th", {}, "Result"), h("th", { class: "r" }, "Best lap"))), h("tbody", {}, rows.map((r) => {
-    const o = other_ && other_[r.driver], differs = o && (o.position !== r.position || o.status !== r.status || o.laps !== r.laps || o.penalty_s !== r.penalty_s);
+    const o = other_ && other_[r.driver], differs = o && (o.position !== r.position || o.status !== r.status || (!typed && (o.laps !== r.laps || o.penalty_s !== r.penalty_s))
+      || (fast !== fast_ && [fast, fast_].includes(r.driver)));
     return h("tr", { class: (r.driver === "host" || r.driver === "guest" ? r.driver : "") + (differs ? " differs" : "") },
-      h("td", { class: "pos" }, r.position), h("td", {}, who[r.driver] || r.driver), against && h("td", {}, o ? `P${o.position}` : ""),
-      h("td", {}, OUT[r.status] + (r.penalty_s ? `, +${r.penalty_s}s` : "")), h("td", { class: "r" }, lap(r.best_ms)));
+      h("td", { class: "pos" }, r.position), h("td", {}, who[r.driver] || r.driver), against && h("td", {}, o ? `P${o.position}${o.status !== r.status ? `, ${OUT[o.status].toLowerCase()}` : ""}${fast !== fast_ && fast_ === r.driver ? ", fastest lap" : ""}` : ""),
+      h("td", {}, OUT[r.status] + (r.penalty_s ? `, +${r.penalty_s}s` : "")), h("td", { class: "r" }, lap(r.best_ms) || (fast === r.driver ? "Fastest" : "")));
   }))));
 }
 function results() {
@@ -386,7 +420,7 @@ function results() {
     h("div", { class: "row" }, !g.problem && button("Count this result", () => run("send_result", { uid: g.uid }), "main"),
       button("Ignore it", () => run("drop_result", { uid: g.uid })))));
   if (mine && theirs) body.push(p(`Your PCs recorded different results for ${what}. The differences are marked. Agree on one: either of you can use the other's.`),
-    rowsTable(mine.rows, theirs.rows), h("div", { class: "row" }, useTheirs));
+    rowsTable(mine.rows, theirs.rows, mine.source === "typed" || theirs.source === "typed"), h("div", { class: "row" }, useTheirs));
   else if (theirs) body.push(p(`${name} sent ${theirs.source === "typed" ? "a typed result" : "the result from the game"}. If yours arrives and matches, it counts by itself.`),
     theirs.notes.map((n) => p(n, "soft")), rowsTable(theirs.rows), h("div", { class: "row" }, useTheirs));
   else if (mine) body.push(p(`Your result is in. It counts once ${name}'s PC reports the same, or ${name} accepts yours.`), rowsTable(mine.rows));

@@ -97,7 +97,7 @@ def windows_of(pids):
     return found
 
 
-def close_game(names=GAME_EXES, timeout=30):
+def close_game(names=GAME_EXES, timeout=60):
     """Close the game like Alt+F4 does and wait until it is really gone."""
     end = time.monotonic() + timeout
     asked = 0.0

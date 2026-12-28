@@ -172,6 +172,7 @@ def begin_year(s, year):
         results={},
         teams={},
         offers={},
+        walked=[],  # [player, team] talks that broke down; they don't start again this year
         next={},
         duel=dict(qualifying=[0, 0], race=[0, 0]),
         dev={},
@@ -683,7 +684,7 @@ def open_window(s):
         acclaim = s["driver"][who]["acclaim"]
         offers = dict(s["offers"].get(who, {}))  # talks from the summer go on
         for team in order:
-            if team in offers:
+            if team in offers or [who, team] in s["walked"]:
                 continue
             r = rng(s, "offer", who, year, team, s["phase"])
             need = wanted(s, year, team) + r.uniform(-6, 6)
@@ -722,6 +723,7 @@ def negotiate(s, who, team, salary):
     offer["patience"] -= 1
     if offer["patience"] == 0 and team not in ranking(s, s["year"] + 1)[-3:]:
         del s["offers"][who][team]
+        s["walked"].append([who, team])
         name = team_name(s["year"] + 1, team)
         say(s, f"{name} walked away from talks with {s['players'][who]}.")
         return

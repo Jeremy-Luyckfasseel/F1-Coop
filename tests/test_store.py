@@ -97,8 +97,6 @@ class Saves(Folder):
         version = self.store.read()["version"]
         self.both("simulate")
         self.both("simulate")
-        with self.assertRaises(Refused):
-            self.act("guest", "restore", version=version)
         newest = self.store.read()
         s = self.act("host", "restore", version=version)
         self.assertEqual((s["events"], s["round"]), (0, 1))

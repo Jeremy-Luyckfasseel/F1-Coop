@@ -117,12 +117,13 @@ class Store:
         return out
 
     def verify(self):
-        with closing(self.connect()) as db:
-            check(
-                db.execute("PRAGMA integrity_check").fetchone() == ("ok",),
-                "The save is damaged. Restore a backup.",
-            )
-        self.history(1000)
+        damaged = "The save is damaged. Restore a backup."
+        try:
+            with closing(self.connect()) as db:
+                check(db.execute("PRAGMA integrity_check").fetchone() == ("ok",), damaged)
+            self.history(1000)
+        except (sqlite3.DatabaseError, KeyError, TypeError) as exc:
+            raise career.Refused(damaged) from exc
         return self
 
     def backup(self, destination):
@@ -161,7 +162,6 @@ class Store:
                 raise career.Stale("Your friend was just ahead of you. Try again")
             if op == "restore":
                 version = payload.get("version")
-                check(who == "host", "Only the host can go back to an older save")
                 check(type(version) is int and 1 <= version < base, "Choose an older save")
                 s = self._rewind(db, s, version)
                 event = None
