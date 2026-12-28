@@ -310,12 +310,33 @@ def rules(number, seconds):
 
 def full(number):
     """How a long career behaves with everything on: size of the save, time per click."""
-    r = random.Random(number)
+    r, timed = random.Random(number), {}
+
+    def watch(where, name):
+        job = getattr(where, name)
+
+        def run(*args, **options):
+            begin = time.monotonic()
+            try:
+                return job(*args, **options)
+            finally:
+                n, total = timed.get(name, (0, 0))
+                timed[name] = (n + 1, total + time.monotonic() - begin)
+
+        setattr(where, name, run)
+
+    watch(store.Store, "autobackup"), watch(store.Store, "write"), watch(store.Store, "read"), watch(view, "build")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         begin = time.monotonic()
         player = Player(r, Path(folder), first=2016, last=2026)
         player.busy = 0.75
-        player.play()
+        for year in range(2016, 2027):
+            t, version = time.monotonic(), player.snap["version"]
+            player.play(lambda s: s["year"] > year)
+            spent = time.monotonic() - t
+            print(f"{year}: {spent:.0f} s, {1000 * spent / (player.snap['version'] - version):.0f} ms a save, "
+                  f"file {player.store.path.stat().st_size / 1e6:.1f} MB", flush=True)
+        print({k: f"{n} times, {1000 * s / n:.0f} ms" for k, (n, s) in timed.items()}, flush=True)
         took = time.monotonic() - begin
         s, save = player.snap["state"], player.store
         t = time.monotonic()
@@ -731,15 +752,18 @@ def robot(number, seconds, folder):
                 for side in two.sides:
                     v = side.view()
                     if v["career"] is None and v["careers"]:
-                        side.do("open", id=v["careers"][0]["id"])
+                        said = side.do("open", id=v["careers"][0]["id"])
+                        did[f"open again: {said or 'yes'}"] += 1
             now = two.host.save().read()["state"]
             if clicks % 40 == 0 and now["phase"] == "weekend" and career.context(now)["track"] is not None:
                 two.drive(r.choice([two.sides, two.sides, two.sides[:1], two.sides[1:]]))
         for side, window in windows.items():
             edge.js(window, "for (const d of document.querySelectorAll('dialog')) d.close()")
             edge.picture(window, out / f"{number}-{side.who}-end.png")
+            time.sleep(2)  # the last click may still be closing or opening the career
             if not side.view()["career"]:
-                side.do("open", id=side.view()["careers"][0]["id"])
+                said = side.do("open", id=side.view()["careers"][0]["id"])
+                expect(not said, f"{side.who} can't open the career again: {said}")
         s = two.together()
         save = two.host.save().verify()
         check_books(save.read()["state"], save.history())
