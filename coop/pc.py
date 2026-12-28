@@ -206,13 +206,46 @@ def start_program(target):
     os.startfile(path, cwd=path.parent)
 
 
+def show_file(path):
+    subprocess.Popen(f'explorer /select,"{path}"')
+
+
+def make_shortcut(folder):
+    """F1 Co-op on the desktop. `folder` is where it was unzipped."""
+    program = folder / "runtime/pythonw.exe"
+    if not program.is_file():
+        return False
+    script = (
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:COOP_LINK); "
+        "$s.TargetPath = $env:COOP_EXE; $s.Arguments = '-X utf8 -m coop'; "
+        "$s.WorkingDirectory = $env:COOP_DIR; $s.Save()"
+    )
+    link = desktop() / "F1 Co-op.lnk"
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        env=os.environ | dict(COOP_LINK=str(link), COOP_EXE=str(program), COOP_DIR=str(folder)),
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        capture_output=True,
+        timeout=60,
+    )
+    return done.returncode == 0 and link.is_file()
+
+
 # ---------------------------------------------------------------- the telemetry switch
 
 
-def documents():
+def _folder(number):
     buffer = ctypes.create_unicode_buffer(260)
-    shell32.SHGetFolderPathW(None, 5, None, 0, buffer)
+    shell32.SHGetFolderPathW(None, number, None, 0, buffer)
     return Path(buffer.value)
+
+
+def documents():
+    return _folder(5)
+
+
+def desktop():
+    return _folder(0x10)
 
 
 def telemetry_file():

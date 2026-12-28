@@ -9,7 +9,7 @@ from unittest import mock
 from coop import app as app_module, career, pc
 from coop.career import Refused
 
-from .helpers import Folder, packets, until
+from .helpers import Broker, Folder, packets, until
 
 
 class Pair(Folder):
@@ -33,6 +33,7 @@ class Pair(Folder):
         often = mock.patch.object(app_module, "COPY_EVERY", 0)
         often.start()
         self.addCleanup(often.stop)
+        self.broker = Broker(self)
         self.host, self.guest = self.app("host"), self.app("guest")
         self.host.do("new", dict(host="Ann", first=2025))
         self.code = until(lambda: self.view(self.host)["invite"])
@@ -540,6 +541,77 @@ class Pair(Folder):
         self.addCleanup(app.stop)
         self.assertEqual(app.settings["careers"], [])
         self.assertTrue((home / "settings.damaged").is_file())
+
+    # ------------------------------------------------------------ easy setup
+
+    def test_the_code_is_short_and_enough(self):
+        self.assertLess(len(self.code), 36)
+        self.assertEqual(self.guest.entry(self.guest.settings["last"])["addresses"], [])
+        until(lambda: self.view(self.host)["way"] == self.view(self.guest)["way"] == "direct")
+        with self.assertRaises(Refused):
+            self.host.do("open_port", {})
+
+    def test_other_ways_to_connect(self):
+        self.guest.do("close", {})
+        self.host.do("direct", dict(on=True))
+        until(lambda: self.state(self.host))
+        code = self.view(self.host)["invite"]
+        self.assertGreater(len(code), 60)
+        self.broker.close()  # the meeting point is gone
+        self.guest.do("join", dict(code=code, name="Ben"))
+        until(lambda: self.state(self.guest))
+        self.both("simulate")
+        self.same(lambda s: s["events"] == 1)
+
+    def test_a_wrong_code_is_explained(self):
+        from coop import network
+
+        self.guest.do("close", {})
+        with self.assertRaisesRegex(Refused, "isn't open"):
+            self.guest.do("join", dict(code=network.short_invite(bytes(11)), name="Ben"))
+        self.assertIsNone(self.guest.link)
+
+    def test_telemetry_turns_itself_on_once(self):
+        file = self.folder / "game.xml"
+        off = b'<a><udp enabled="false" broadcast="false" ip="127.0.0.1" port="20777" format="2025" /></a>'
+        file.write_bytes(off)
+        with mock.patch.object(pc, "telemetry_file", lambda: file):
+            self.host.settings["telemetry_port"] = 20777
+            self.playing = True
+            self.host.auto_telemetry()
+            self.assertEqual(file.read_bytes(), off)  # never while the game runs
+            self.playing = False
+            until(lambda: pc.telemetry()["on"])
+            until(lambda: self.host.settings["telemetry_before"] or self.guest.settings["telemetry_before"])
+            owner = self.host if self.host.settings["telemetry_before"] else self.guest
+            owner.do("telemetry_restore", {})
+            self.assertEqual(file.read_bytes(), off)
+            owner.telemetry_tried = False
+            owner.auto_telemetry()
+            self.assertEqual(file.read_bytes(), off)  # the player wanted it off
+
+    def test_a_zip_for_the_friend(self):
+        from zipfile import ZipFile
+
+        root, desk = self.folder / "app", self.folder / "desk"
+        for name in ("F1 Co-op.cmd", "README.md", "SEASONS.md", "notes.txt", "coop/a.py", "coop/__pycache__/a.pyc", "runtime/pythonw.exe"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(name)
+        desk.mkdir()
+        shown = []
+        with mock.patch.object(app_module, "ROOT", root), mock.patch.object(pc, "desktop", lambda: desk), mock.patch.object(pc, "show_file", shown.append):
+            self.host.do("make_zip", {})
+            with ZipFile(shown[0]) as made:
+                names = made.namelist()
+                (root / "invite.txt").write_bytes(made.read("F1 Co-op/invite.txt"))
+            self.assertEqual(sorted(names), sorted(set(names)))
+            self.assertEqual({n.removeprefix("F1 Co-op/") for n in names}, {"F1 Co-op.cmd", "README.md", "SEASONS.md", "coop/a.py", "runtime/pythonw.exe", "invite.txt"})
+            new = self.app("new")
+            self.assertEqual(new.view()["invited"], self.code)
+            self.guest.do("close", {})
+            new.do("join", dict(code=new.view()["invited"], name="Ben"))
+            until(lambda: self.state(new))
+            self.assertEqual(new.view()["invited"], "")
 
     def test_settings_survive(self):
         saved = json.loads((self.folder / "guest/settings.json").read_text("utf-8"))

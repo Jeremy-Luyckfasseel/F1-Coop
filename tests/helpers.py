@@ -3,11 +3,15 @@
 import itertools
 from pathlib import Path
 import shutil
+import socket
+import struct
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
-from coop import career, live
+from coop import career, live, meet
 
 uids = itertools.count(1000)
 
@@ -16,6 +20,77 @@ class Folder(unittest.TestCase):
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix="coop-test-"))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+
+
+class Broker:
+    """A tiny MQTT server on this PC, in place of the public one."""
+
+    def __init__(self, test):
+        self.subs, self.lock, self.passed, self.open = {}, threading.Lock(), [], True
+        self.server = socket.create_server(("127.0.0.1", 0))
+        test.addCleanup(self.close)
+        for name, value in dict(MQTT=self.server.getsockname(), secure=lambda raw, host: raw).items():
+            patch = mock.patch.object(meet, name, value)
+            patch.start()
+            test.addCleanup(patch.stop)
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while self.open:
+            try:
+                sock, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
+
+    def _serve(self, sock):
+        buf = bytearray()
+        try:
+            while data := sock.recv(65536):
+                buf += data
+                for head, body in meet.mqtt_packets(buf):
+                    kind = head >> 4
+                    if kind == 1:
+                        sock.sendall(b"\x20\2\0\0")
+                    elif kind == 8:
+                        size = struct.unpack_from("!H", body, 2)[0]
+                        with self.lock:
+                            self.subs[bytes(body[4 : 4 + size])] = sock
+                        sock.sendall(b"\x90\3" + body[:2] + b"\0")
+                    elif kind == 12:
+                        sock.sendall(b"\xd0\0")
+                    elif kind == 3:
+                        size = struct.unpack_from("!H", body)[0]
+                        self.publish(bytes(body[2 : 2 + size]), body[2 + size :])
+        except OSError:
+            pass
+        sock.close()
+
+    def publish(self, topic, frame):
+        with self.lock:
+            self.passed.append((topic, bytes(frame)))
+            to = self.subs.get(topic)
+            if to:
+                body = struct.pack("!H", len(topic)) + topic + frame
+                try:
+                    to.sendall(b"\x30" + meet._length(len(body)) + body)
+                except OSError:
+                    pass
+
+    def hang_up(self):
+        """Every connection breaks, as when the server restarts."""
+        with self.lock:
+            for sock in self.subs.values():
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            self.subs.clear()
+
+    def close(self):
+        self.open = False
+        self.server.close()
+        self.hang_up()
 
 
 def both(s, op, **p):

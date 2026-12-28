@@ -222,6 +222,10 @@ function home() {
           c.backups.length > 0 && button("Backups", () => backupBox(c), "plain"),
           button("Remove", () => confirmBox("Remove this career from the list?", "Its save file stays on the disk.", "Remove", () => run("forget", { id: c.id })), "plain"),
           button("Open", () => run("open", { id: c.id }), "main")))))),
+    V.invited && h("section", { class: "panel stack" }, h("h2", {}, "Join your friend's career"),
+      p("The invite is already in this folder. Your friend needs to have F1 Co-op open."),
+      field("i-name", "Your name", { start: V.name, maxlength: 24 }),
+      h("div", {}, button("Join career", () => run("join", { code: V.invited, name: read("i-name", V.name) }), "main"))),
     h("div", { class: "two" },
       h("section", { class: "panel stack" }, h("h2", {}, "Start a career"),
         p("The career is saved on this PC. Your friend joins with a code.", "soft"),
@@ -234,9 +238,9 @@ function home() {
         h("div", {}, button("Start career", () => run("new", { name: read("n-name", "Our career"), host: read("n-host", V.name),
           first: +read("n-first", 2016), last: +read("n-last", 2026), contracts: read("n-contracts", "real") }), "main"))),
       h("section", { class: "panel stack" }, h("h2", {}, "Join your friend"),
-        p("Your friend finds the code in their career, under Settings.", "soft"),
+        p("Your friend sends you a code. They need to have F1 Co-op open when you join.", "soft"),
         field("j-name", "Your name", { start: V.name, maxlength: 24 }),
-        field("j-code", "Invite code", { tag: "textarea", rows: 4, spellcheck: "false" }),
+        field("j-code", "Invite code", { tag: "textarea", rows: 2, spellcheck: "false" }),
         h("div", {}, button("Join career", () => run("join", { code: read("j-code"), name: read("j-name", V.name) }, () => { delete ui.draft["j-code"]; }), "main")))));
 }
 
@@ -366,7 +370,8 @@ function checks() {
   const item = (ok, text, note, action) => h("li", {}, h("span", { class: "mark " + (ok ? "ok" : "bad"), "aria-label": ok ? "Ready" : "Not ready" }, ok ? "✓" : "!"),
     h("div", {}, text, note && h("div", { class: "soft" }, note)), action || h("span"));
   const list = [];
-  list.push(item(on, on ? `${name} is connected` : `${name} isn't connected`, on ? null : "They open F1 Co-op on their PC. It connects by itself."));
+  list.push(item(on, on ? `${name} is connected` : `${name} isn't connected`,
+    on ? (C.way === "relay" ? "Through a public server that can't read your career. Changes take a moment longer." : null) : "They open F1 Co-op on their PC. It connects by itself."));
   const mine = C.mine, gap = (a, b) => on && a && b && !same(a, b), swofty = S.cars === "swofty";
   if (gap(mine.build, friend.build) && mine.build[0] === friend.build[0]) list.push(item(false, "You have different versions of F1 25",
     "Let Steam or the EA app update it on both PCs."));
@@ -378,7 +383,7 @@ function checks() {
   }
   const heard = C.heard, ready = heard || (pc.telemetry && !C.listener_error);
   list.push(item(ready, heard ? "Receiving data from the game" : ready ? "Telemetry is on" : "Telemetry is off",
-    C.listener_error || (C.rivals.length && !heard ? `${C.rivals.join(" and ")} also waits for the game's data on this port, and only one program gets it. Close it if results don't come in.` : null) || (ready ? null : pc.telemetry_locked || (pc.telemetry_known ? "Without it you have to type in results. Close F1 25 first, then turn it on here." : "F1 25's settings weren't found on this PC. Start the game once.")),
+    C.listener_error || (C.rivals.length && !heard ? `${C.rivals.join(" and ")} also waits for the game's data on this port, and only one program gets it. Close it if results don't come in.` : null) || (ready ? null : pc.telemetry_locked || (pc.telemetry_known ? (V.pc.running ? "Close F1 25 once, and F1 Co-op turns it on." : "Without it you have to type in results.") : "F1 25's settings weren't found on this PC. Start the game once.")),
     !ready && !C.listener_error && pc.telemetry_known && button("Turn on telemetry", () => run("telemetry_on"))));
   const up = S.upgrades;
   const open = button("Open", () => { ui.page = "car"; draw(); }, "plain");
@@ -648,12 +653,24 @@ function log() {
       h("td", {}, r.status === "finished" ? "" : OUT[r.status]), h("td", { class: "r" }, lap(r.best_ms)), h("td", { class: "r" }, r.points || "")))))));
 }
 function invite() {
+  const copy = button("Copy code", () => navigator.clipboard.writeText(C.invite).then(() => toast("Code copied"), () => toast("Select the code and press Ctrl+C", "error")), V.can_zip ? "" : "main");
   return h("section", { class: "panel stack" }, h("h2", {}, "Invite your friend"),
-    p("Send them this code privately. Anyone who has it can join your career."),
-    h("div", { class: "code" }, C.invite), h("div", { class: "row" }, button("Copy code", () => navigator.clipboard.writeText(C.invite).then(() => toast("Code copied"), () => toast("Select the code and press Ctrl+C", "error")), "main")),
-    V.pc.vpn ? p("Tailscale is on, so your friend can reach you once they're on your Tailscale network. Share this PC with them from Tailscale's admin page.", "soft")
-      : p("Not in the same house? Install Tailscale (free) on both PCs and share this PC with your friend, then copy the code again.", "soft"),
-    !C.public && h("div", { class: "row" }, p("Or, without Tailscale, let your router open a door for F1 Co-op.", "soft"), button("Try my router", () => run("open_port"), "plain")));
+    V.can_zip && p("Send your friend a zip with F1 Co-op and your invite in it. They unzip it, open F1 Co-op and choose Join career."),
+    V.can_zip && h("div", {}, button("Make the zip for my friend", () => run("make_zip"), "main")),
+    p(V.can_zip ? "Do they already have F1 Co-op? Then this code is enough." : "Your friend pastes this code under Join your friend."),
+    h("div", { class: "code" }, C.invite), h("div", { class: "row" }, copy),
+    p("Send it privately. Anyone who has the code or the zip can join your career.", "soft"),
+    otherWays());
+}
+// For when the meeting points are down or a network blocks them.
+function otherWays() {
+  const on = V.settings.direct;
+  return h("details", { open: on }, h("summary", {}, "Other ways to connect"), h("div", { class: "stack" },
+    p("Normally you don't need this. Turn it on if your friend can't connect. Windows then asks if F1 Co-op may use the network, and the code gets longer. Send your friend the new code.", "soft"),
+    h("div", {}, button(on ? "Back to the normal way" : "Turn on", () => run("direct", { on: !on }))),
+    on && p(V.pc.vpn ? "Tailscale is on. Share this PC with your friend on Tailscale's admin page and send them the code above."
+      : "In the same house, the code above is enough. Otherwise install Tailscale (free) on both PCs, share this PC with your friend there, and copy the code again.", "soft"),
+    on && !C.public && h("div", { class: "row" }, p("Without Tailscale, your router may be able to let your friend in.", "soft"), button("Try my router", () => run("open_port"), "plain"))));
 }
 function settings() {
   const s = V.settings, pc = V.pc;

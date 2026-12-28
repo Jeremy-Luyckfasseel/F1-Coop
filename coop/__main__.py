@@ -9,7 +9,7 @@ import time
 from urllib.request import ProxyHandler, build_opener
 
 from . import VERSION, pc
-from .app import HOME, App
+from .app import HOME, ROOT, App
 from .career import Refused, other
 from .web import Window
 
@@ -33,6 +33,13 @@ def in_use(app, window):
     if not link or not link.snap:
         return False
     return bool(link.snap["online"].get(other(link.me)))
+
+
+def shortcut(app):
+    """Once per folder, so a shortcut that the player throws away stays away."""
+    if app.settings["shortcut"] != str(ROOT) and pc.make_shortcut(ROOT):
+        app.settings["shortcut"] = str(ROOT)
+        app.save()
 
 
 def main():
@@ -65,6 +72,7 @@ def main():
         print(f"F1 Co-op {VERSION} on {window.url}", flush=True)
     if not args.no_window:
         pc.open_window(window.url)
+        app.later(shortcut, app)
     try:
         while not window.quit.wait(5):
             if not in_use(app, window):

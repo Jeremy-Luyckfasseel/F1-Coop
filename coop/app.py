@@ -14,8 +14,10 @@ import ssl
 import threading
 import time
 import traceback
+import zlib
+from zipfile import ZIP_DEFLATED, ZipFile
 
-from . import VERSION, career, cars, live, network, packs, pc, seasons, store, view
+from . import VERSION, career, cars, live, meet, network, packs, pc, seasons, store, view
 from .career import Offline, Refused, Stale, check
 
 HOME = Path(os.environ.get("COOP_HOME") or Path(os.environ["LOCALAPPDATA"]) / "F1Coop")
@@ -25,6 +27,10 @@ DEFAULTS = dict(
     port=network.PORT,
     telemetry_port=live.PORT,
     telemetry_before=None,
+    telemetry_auto=True,  # switch it on without asking
+    direct=False,  # also let the friend in without the meeting points
+    joined="",  # the invite that came along in the folder and has been used
+    shortcut="",  # the folder that the shortcut on the desktop points to
     launch="steam",
     launch_mods=None,
     auto_restart=False,
@@ -32,6 +38,8 @@ DEFAULTS = dict(
     last=None,
 )
 COPY_EVERY = 10  # seconds between the guest's copies of the save
+COPY_EVERY_RELAY = 60  # the same when a public server passes everything on
+ROOT = Path(__file__).resolve().parent.parent
 JUST_COUNTED = 120  # seconds in which a second result of the same kind is probably the same one
 LINK_ERRORS = (OSError, ssl.SSLError, EOFError)
 
@@ -62,6 +70,7 @@ class App:
         self.notices = []
         self.router = None
         self.link = None
+        self.telemetry_tried = False
         self.pool = ThreadPoolExecutor(4)
 
     # ------------------------------------------------------------ settings and small things
@@ -148,8 +157,17 @@ class App:
         name = career.clean_name(p.get("name") or self.settings["name"] or "Guest")
         self.settings["name"] = name
         me = code["who"]
-        found = reach(code["addresses"], code["port"], code["key"], me)
-        state = found["snap"]["state"]
+        way = meet.Meet(code["key"])
+        try:
+            self._join(p, code, name, me, way)
+        except BaseException:
+            way.close()
+            raise
+
+    def _join(self, p, code, name, me, way):
+        direct = [(a, code["port"]) for a in code["addresses"]]
+        to, snap = reach([way, *direct], code["key"], me)
+        state = snap["state"]
         career_id = state["career"]
         check(re.fullmatch("[0-9a-f]{16}", str(career_id)), "Your friend's career is damaged")
         known = [c for c in self.settings["careers"] if c["id"] == career_id]
@@ -165,12 +183,10 @@ class App:
                 name=state["name"],
                 key=code["key"].hex(),
                 port=code["port"],
-                addresses=[found["address"]]
-                + [a for a in code["addresses"] if a != found["address"]],
+                addresses=code["addresses"],
             )
         )
         if state["players"][me] != name:
-            to = (found["address"], code["port"])
             for _ in range(5):
                 try:
                     snap = network.request(to, me, code["key"])
@@ -180,7 +196,9 @@ class App:
                     continue  # the host clicked something at the same moment
                 except LINK_ERRORS:
                     break  # the name can still be changed under Settings
-        self.open_career(career_id)
+        if str(p.get("code", "")).strip() == self.invited():
+            self.settings["joined"] = self.invited()
+        self.open_career(career_id, way)
 
     def _add(self, item):
         with self.lock:
@@ -188,9 +206,10 @@ class App:
             self.settings["careers"] = [item, *rest]
             self.save()
 
-    def open_career(self, career_id):
+    def open_career(self, career_id, way=None):
         check(self.link is None, "Close the open career first")
-        self.link = Link(self, self.entry(career_id))
+        self.link = Link(self, self.entry(career_id), way)
+        self.telemetry_tried = False
         self.settings["last"] = career_id
         self.save()
         self.poke()
@@ -244,10 +263,37 @@ class App:
             ]
             self.save()
 
+    def invited(self):
+        """The code in the folder, when the friend made this zip."""
+        try:
+            return (ROOT / "invite.txt").read_text("ascii").strip()[:400]
+        except (OSError, ValueError):
+            return ""
+
+    def make_zip(self):
+        """F1 Co-op for the friend, with the invite code already in it."""
+        check(self.link and self.link.hosting, "Only the host can invite")
+        file = pc.desktop() / "F1 Co-op for your friend.zip"
+        try:
+            pack(ROOT, file, self.link.invite())
+        except OSError as exc:
+            raise Refused(f"The zip couldn't be made: {exc.strerror or exc}") from None
+        pc.show_file(file)
+        self.notice("The zip is on your desktop. Send it to your friend")
+
+    def use_direct(self, on):
+        """Accept connections from other PCs without the meeting points, or stop doing so."""
+        check(self.link and self.link.hosting, "Only the host needs this")
+        career_id = self.link.item["id"]
+        self.settings["direct"] = on
+        self.close_career()
+        self.open_career(career_id)
+
     # ------------------------------------------------------------ this PC
 
     def open_port(self):
         check(self.link and self.link.hosting, "Only the host needs this")
+        check(self.settings["direct"], "Turn on the other ways to connect first")
         router = pc.Router()
         self.link.public = router.map(self.link.server.server_address[1])
         self.router = router
@@ -262,13 +308,29 @@ class App:
         before = pc.enable_telemetry(self.settings["telemetry_port"])
         if self.settings["telemetry_before"] is None:
             self.settings["telemetry_before"] = before
+        self.settings["telemetry_auto"] = True
         self.save()
         self.notice("Telemetry is on. Results now count by themselves")
+
+    def auto_telemetry(self):
+        """Switch the game's telemetry on, unless the player put it back or uses it already."""
+        if self.telemetry_tried or not self.settings["telemetry_auto"]:
+            return
+        now = pc.telemetry()
+        if now is None or now["locked"] or pc.game_running():
+            return  # look again later
+        self.telemetry_tried = True
+        if not now["on"]:
+            try:
+                self.telemetry_on()
+            except (Refused, OSError) as exc:
+                self.notice(f"Telemetry couldn't be turned on: {exc}", "error")
 
     def telemetry_restore(self):
         check(self.settings["telemetry_before"], "The game's own setting is still in place")
         pc.write_telemetry(self.settings["telemetry_before"])
         self.settings["telemetry_before"] = None
+        self.settings["telemetry_auto"] = False
         self.save()
 
     def change_settings(self, p):
@@ -364,6 +426,8 @@ class App:
                 if time.monotonic() - n["at"] < 60
             ],
             name=s["name"],
+            invited=self.invited() if self.invited() != s["joined"] else "",
+            can_zip=(ROOT / "runtime/pythonw.exe").is_file(),
             careers=[
                 dict(
                     id=c["id"],
@@ -376,7 +440,7 @@ class App:
             ],
             settings={
                 k: s[k]
-                for k in ("port", "telemetry_port", "auto_restart", "launch", "launch_mods")
+                for k in ("port", "telemetry_port", "auto_restart", "launch", "launch_mods", "direct")
             },
             pc=dict(
                 game=pc.game_folder() is not None or s["launch"] != "steam",
@@ -413,6 +477,8 @@ class App:
             "restore_file": lambda: self.restore_file(p.get("id"), p.get("file")),
             "forget": lambda: self.forget(p.get("id")),
             "open_port": self.open_port,
+            "make_zip": self.make_zip,
+            "direct": lambda: self.use_direct(p.get("on") is True),
             "telemetry_on": self.telemetry_on,
             "telemetry_restore": self.telemetry_restore,
             "settings": lambda: self.change_settings(p),
@@ -477,30 +543,43 @@ def backups(item):
     return out
 
 
-def reach(addresses, port, key, who):
-    """Try all of the host's addresses at once and use the first that answers."""
-    check(addresses, "The invite code has no address. Ask for a new one")
+def pack(root, file, code):
+    """The app's own folder as a zip, plus the invite code."""
+    check((root / "runtime/pythonw.exe").is_file(), "Send your friend the zip you got yourself")
+    part = file.with_suffix(".part")
+    with ZipFile(part, "w", ZIP_DEFLATED) as out:
+        for name in ("F1 Co-op.cmd", "README.md", "LICENSE"):
+            if (root / name).is_file():
+                out.write(root / name, f"F1 Co-op/{name}")
+        for path in sorted(root.rglob("*")):
+            name = path.relative_to(root)
+            inside = len(name.parts) > 1 or name.suffix == ".md"
+            if path.is_file() and inside and "__pycache__" not in name.parts and name.as_posix() != "README.md":
+                out.write(path, f"F1 Co-op/{name.as_posix()}")
+        out.writestr("F1 Co-op/invite.txt", code + "\n")
+    os.replace(part, file)
+
+
+def reach(targets, key, who):
+    """Try all ways to the host at once: (the first that answers, what it said)."""
     refused = None
-    pool = ThreadPoolExecutor(len(addresses))
+    why = "Your friend's PC doesn't answer. Is their F1 Co-op open?"
+    pool = ThreadPoolExecutor(len(targets))
     try:
-        jobs = {
-            pool.submit(network.request, (a, port), who, key): a for a in addresses
-        }
+        jobs = {pool.submit(network.request, to, who, key): to for to in targets}
         for job in as_completed(jobs):
             try:
-                return dict(address=jobs[job], snap=job.result())
+                return jobs[job], job.result()
             except Refused as exc:
                 refused = exc
             except LINK_ERRORS:
-                continue
+                if isinstance(jobs[job], meet.Meet):
+                    why = jobs[job].trouble()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     if refused:
         raise refused
-    raise Refused(
-        "Your friend's PC doesn't answer. Is their F1 Co-op open, are you both on the same "
-        "Tailscale network, and does their firewall or antivirus allow F1 Co-op (Python)?"
-    )
+    raise Refused(why)
 
 
 def sort_of(session):
@@ -515,7 +594,7 @@ def place(s):
 class Link:
     """One open career: the host's server, the connection, telemetry and the shared state."""
 
-    def __init__(self, app, item):
+    def __init__(self, app, item, way=None):
         self.app, self.item = app, item
         self.hosting = item["role"] == "host"
         self.me = item["me"]  # which of the two players sits here
@@ -543,7 +622,7 @@ class Link:
             folder = Path(item["folder"])
             try:
                 self.server = network.open_server(
-                    folder, app.settings["port"], app.everyone
+                    folder, app.settings["port"], app.everyone and app.settings["direct"]
                 )
             except (sqlite3.Error, FileNotFoundError, KeyError, json.JSONDecodeError):
                 raise Refused("The save is damaged. Continue from a backup") from None
@@ -556,13 +635,16 @@ class Link:
             keys = json.loads((folder / "keys.json").read_text(encoding="ascii"))
             self.key = bytes.fromhex(keys[self.me])
             self.guest_key = bytes.fromhex(keys[career.other(self.me)])
-            self.addresses = ["127.0.0.1"]
+            self.code = keys.get("code")
             self.port = self.server.server_address[1]
+            self.targets = [("127.0.0.1", self.port)]
+            self.meet = meet.Meet(self.guest_key, self.port)
         else:
             self.key = bytes.fromhex(item["key"])
-            self.addresses = list(item["addresses"])
             self.port = item["port"]
-        self.address = self.addresses[0]
+            self.meet = way or meet.Meet(self.key)
+            self.targets = [self.meet, *((a, self.port) for a in item["addresses"])]
+        self.target = self.targets[0]
         self._listen()
         if app.sounds:
             self.hotkey = pc.Hotkey(self.restart_key)
@@ -624,6 +706,7 @@ class Link:
             self.listener.stop()
         if self.hotkey:
             self.hotkey.stop()
+        self.meet.close()
         if self.server:
             self.server.shutdown()
             self.server.server_close()
@@ -631,22 +714,17 @@ class Link:
     # ------------------------------------------------------------ staying connected
 
     def _request(self, op, payload=None, snap=None):
-        return network.request(
-            (self.address, self.port), self.me, self.key, op, payload, snap
-        )
+        return network.request(self.target, self.me, self.key, op, payload, snap)
 
     def _follow(self):
         """Hold one connection open and take over every change as it happens."""
         delay = 0.5
         while self.running:
             try:
-                if not self.hosting and not self.connected and self.error:
-                    self.address = reach(self.addresses, self.port, self.key, self.me)[
-                        "address"
-                    ]
-                with network.connection(
-                    (self.address, self.port), self.me, self.key
-                ) as send:
+                self.meet.news.clear()
+                if len(self.targets) > 1 and not self.connected and self.error:
+                    self.target, _ = reach(self.targets, self.key, self.me)
+                with network.connection(self.target, self.me, self.key) as send:
                     self.last_status = None  # a host that restarted knows nothing about us
                     self.take(send("show"))
                     delay = 0.5
@@ -655,12 +733,19 @@ class Link:
             except Refused as exc:
                 self._lost(str(exc))
             except LINK_ERRORS:
-                self._lost("Your friend's PC doesn't answer. Trying again")
+                self._lost(
+                    "The career on this PC doesn't answer. Trying again"
+                    if self.hosting
+                    else self.meet.trouble()
+                )
             for _ in range(int(delay * 10)):
                 if not self.running:
                     return
+                if self.meet.news.is_set():  # the friend just opened F1 Co-op
+                    delay = 0.5
+                    break
                 time.sleep(0.1)
-            delay = min(5, delay * 2)
+            delay = min(5 if self.hosting else 15, delay * 2)
 
     def _lost(self, why):
         if self.running and (self.connected or self.error != why):
@@ -769,11 +854,13 @@ class Link:
         version, history = self.snap["version"], self.snap["state"]["history"]
         if self.mirrored == version:
             return
-        if history == self.copied_history and now - self.copied < COPY_EVERY:
+        relayed = self.target is self.meet and self.meet.way == "relay"
+        every = COPY_EVERY_RELAY if relayed and COPY_EVERY else COPY_EVERY
+        if history == self.copied_history and now - self.copied < every:
             return  # a finished session never waits
         self.copied = now
         try:
-            data = base64.b64decode(self._request("mirror"), validate=True)
+            data = zlib.decompress(base64.b64decode(self._request("mirror"), validate=True))
             target = self.app.home / "copies" / f"{self.item['id']}.sqlite"
             target.parent.mkdir(parents=True, exist_ok=True)
             part = target.with_suffix(".new")
@@ -781,7 +868,7 @@ class Link:
             network.Store(part).verify()
             os.replace(part, target)
             self.mirrored, self.copied_history = version, history
-        except (Refused, ValueError, sqlite3.Error, *LINK_ERRORS):
+        except (Refused, ValueError, zlib.error, sqlite3.Error, *LINK_ERRORS):
             pass  # the next round tries again
 
     # ------------------------------------------------------------ doing things
@@ -930,6 +1017,7 @@ class Link:
             self._status()
             self._copy()
             self._listen()  # another program may have let go of the telemetry port
+            self.app.auto_telemetry()
             try:
                 uid, report = self.outbox.get(timeout=2)
             except queue.Empty:
@@ -1033,8 +1121,11 @@ class Link:
     def invite(self):
         if not self.hosting:
             return None
+        friend = career.other(self.me)
+        if self.code and not self.app.settings["direct"]:
+            return network.short_invite(bytes.fromhex(self.code), friend)
         found = ([self.public] if self.public else []) + pc.addresses()
-        return network.invite(self.guest_key, found, self.port, career.other(self.me))
+        return network.invite(self.guest_key, found, self.port, friend)
 
     def board(self):
         """Live timing with the drivers of the career's year, while the game sends it."""
@@ -1047,6 +1138,15 @@ class Link:
                 car["team"] = teams.get(car["team"], "")
         return out
 
+    def _way(self):
+        """How the friend is connected: straight, or through a public server."""
+        friend = career.other(self.me)
+        if not (self.connected and self.snap and self.snap["online"].get(friend)):
+            return ""
+        if self.target is self.meet or (self.hosting and self.meet.pipes):
+            return self.meet.way
+        return "direct"
+
     def _rebuilt(self):
         """The game was updated since the upgrades were made for it."""
         was, now = self.app.settings["upgrades_build"], self.mine.get("build")
@@ -1058,6 +1158,7 @@ class Link:
             connected=self.connected,
             error=self.error,
             invite=self.invite(),
+            way=self._way(),
             public=self.public is not None,
             listener_error=self.listener_error,
             rivals=self.rivals,

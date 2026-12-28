@@ -1,17 +1,16 @@
 # F1 Co-op
 
-An F1 career for two friends on two PCs, from 2016 to 2026, driven in F1 25. You each pick a seat, in the same team or as rivals. F1 Co-op keeps the career: calendar, points, contracts, upgrades and saves. There is no server. One of you hosts, the other connects straight to that PC.
+An F1 career for two friends on two PCs, from 2016 to 2026, driven in F1 25. You each pick a seat, in the same team or as rivals. F1 Co-op keeps the career: calendar, points, contracts, upgrades and saves. The career is saved on the PC of whoever starts it, with a copy on the other.
 
 [What is tested and what isn't](STATUS.md)
 
 ## Set it up
 
-Do this on both PCs, with the same zip.
+1. Unzip `F1-Coop-1.3.0.zip` anywhere and open **F1 Co-op.cmd**. If Windows shows a blue warning, choose **More info** and **Run anyway**: the zip isn't signed. From then on there is a shortcut on your desktop.
+2. Choose **Start career**.
+3. Choose **Make the zip for my friend** and send them that zip. They unzip it, open **F1 Co-op.cmd** and choose **Join career**. The invite is already in it.
 
-1. Unzip `F1-Coop-1.2.0.zip` anywhere and open **F1 Co-op.cmd**. Windows may ask about the network the first time. Allow it, or your friend can't connect.
-2. Not in the same house? Install [Tailscale](https://tailscale.com/download) (free) and sign in, each with your own account. On the host's PC, open the [machine list](https://login.tailscale.com/admin/machines), choose **Share** next to that PC and send the link to your friend.
-3. One of you starts a career and sends the invite code. The other pastes it under **Join your friend**.
-4. Close F1 25 and choose **Turn on telemetry** on the Race weekend page. That's how F1 Co-op reads your results. In Settings you can restore the game's own setting.
+That's all. You don't need an account, Tailscale or router settings. Both PCs find each other as soon as F1 Co-op is open on both. F1 Co-op also turns on the game's telemetry, so it can read your results. In Settings you can put that back.
 
 ## Play a weekend
 
@@ -52,9 +51,18 @@ This is free and uses the unchanged game: you meet in a private lobby with AI. T
 
 Every click saves at once, and the friend's PC gets a full copy within seconds. After each session the host's PC also makes a backup. If the host's PC breaks, the friend chooses **Host it here** and sends a new code. You both keep your own driver. Everything is in `%LOCALAPPDATA%\F1Coop`, apart from the game's own saves, which F1 Co-op never touches.
 
+## How you two are connected
+
+The race itself runs in the game's own lobby, on EA's servers. EA doesn't let other programs use those, so F1 Co-op makes its own connection for the career.
+
+- **Finding each other:** both PCs leave short encrypted notes at [ntfy.sh](https://ntfy.sh) and the [Mosquitto test server](https://test.mosquitto.org), two free public message services. Cloudflare and Google tell each PC what its address looks like from outside.
+- **The career:** goes straight from PC to PC if your routers allow it. If they don't, the Mosquitto server passes it on, which is a little slower.
+- **Who can read it:** only your two PCs. Everything is encrypted with a key from the invite code. The services do see your internet addresses, like every website you visit, and your friend's PC sees yours.
+- **If those services are down:** you may not be able to connect for a while, because nobody guarantees them. Nothing gets lost, and results wait until you're connected again.
+
 ## When something doesn't work
 
-- **Your friend can't connect.** Both need the same version of F1 Co-op, and F1 Co-op has to be open on the host's PC. Check that Tailscale is on for both. An antivirus with its own firewall has to allow Python and TCP port 28516.
+- **Your friend can't connect.** Both need the same version of F1 Co-op, and it has to be open on both PCs. The first time can take half a minute. If it still doesn't work, open **Other ways to connect** below the invite code.
 - **Results don't come in.** SimHub and wheel software often use the same telemetry port, and only one program gets the data. F1 Co-op names the program it finds. Close it, or let it forward the data to another port and fill that in under Settings.
 - **Restart race can't close the game.** The game or Steam runs as administrator. Turn that off.
 - **Anything else:** look in `errors.log` in the folder above.

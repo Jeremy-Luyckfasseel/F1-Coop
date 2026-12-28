@@ -15,12 +15,14 @@ import ssl
 import struct
 import threading
 import time
+import zlib
 from contextlib import contextmanager
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 
 from . import VERSION
-from .career import PLAYERS, Offline, Refused, Stale, check, digest, encode
+from .career import PLAYERS, Offline, Refused, Stale, check, digest, encode, other
 from .store import Store
 
 PORT = 28516
@@ -46,9 +48,11 @@ def _context(server):
     return ctx
 
 
-def _send(sock, data, limit):
+def _send(sock, data, limit, small=False):
     body = encode(data)
     check(0 < len(body) <= limit, "The message is too large")
+    if small:
+        body = zlib.compress(body, 6)
     sock.sendall(struct.pack("!I", len(body)) + body)
 
 
@@ -62,6 +66,14 @@ def _receive(stream, limit):
     body = stream.read(size)
     if len(body) != size:
         raise ConnectionError("The connection closed")
+    if body[:1] == b"x":  # compressed; readable JSON starts with a bracket
+        try:
+            unpack = zlib.decompressobj()
+            body = unpack.decompress(body, limit)
+        except zlib.error:
+            raise ConnectionError("Unexpected message") from None
+        if not unpack.eof:
+            raise ConnectionError("Unexpected message")
     return json.loads(body)
 
 
@@ -76,7 +88,12 @@ def connection(address, who, key, timeout=6):
     check(who in PLAYERS and len(key) == 32, "The invite code is damaged")
     ctx = _context(False)
     ctx.set_psk_client_callback(lambda hint: (who, key))
-    with socket.create_connection(address, timeout=timeout) as raw:
+    if hasattr(address, "dial"):  # a Meet finds the way by itself
+        raw, timeout = address.dial(), 20
+        raw.settimeout(timeout)
+    else:
+        raw = socket.create_connection(address, timeout=timeout)
+    with raw:
         _tune(raw)
         with ctx.wrap_socket(raw) as sock, sock.makefile("rb") as stream:
             if sock.getpeercert(binary_form=True) is not None:
@@ -91,7 +108,7 @@ def request(address, who, key, op="show", payload=None, snap=None):
 
 
 def _exchange(sock, stream, op="show", payload=None, snap=None):
-    msg = dict(version=VERSION, op=op, payload=payload or {})
+    msg = dict(version=VERSION, op=op, payload=payload or {}, small=True)
     if snap is not None:
         msg.update(base=snap["version"], career=snap["state"]["career"])
     _send(sock, msg, MAX_REQUEST)
@@ -154,7 +171,8 @@ class Handler(socketserver.BaseRequestHandler):
                         OverflowError,
                     ):
                         reply = {"error": "Malformed request"}
-                    _send(sock, reply, MAX_REPLY)
+                    small = isinstance(msg, dict) and msg.get("small") is True
+                    _send(sock, reply, MAX_REPLY, small)
         except (OSError, ValueError, EOFError, RecursionError):
             return
 
@@ -284,7 +302,7 @@ class Server(socketserver.ThreadingTCPServer):
         copy = self.store.path.with_name(f"mirror-{secrets.token_hex(4)}.sqlite")
         try:
             self.store.backup(copy)
-            return base64.b64encode(copy.read_bytes()).decode("ascii")
+            return base64.b64encode(zlib.compress(copy.read_bytes(), 6)).decode("ascii")
         finally:
             copy.unlink(missing_ok=True)
 
@@ -309,7 +327,9 @@ def open_server(folder, port=PORT, everyone=True):
 
 
 def write_keys(folder, here):
-    keys = {w: secrets.token_hex(32) for w in PLAYERS} | dict(here=here)
+    secret = secrets.token_bytes(11)
+    keys = {here: secrets.token_hex(32), other(here): join_key(secret).hex()}
+    keys |= dict(here=here, code=secret.hex())
     (Path(folder) / "keys.json").write_text(json.dumps(keys), encoding="ascii")
 
 
@@ -336,15 +356,28 @@ def adopt(backup, folder, here="host"):
 # ---------------------------------------------------------------- invite codes
 
 
+def join_key(secret):
+    return sha256(b"F1 Co-op invite" + secret).digest()
+
+
+def _letters(raw):
+    raw += bytes.fromhex(digest(raw.hex())[:8])
+    text = base64.b32encode(raw).decode("ascii").rstrip("=")
+    return "F1-" + "-".join(text[i : i + 6] for i in range(0, len(text), 6))
+
+
+def short_invite(secret, who="guest"):
+    """F1-ABCDEF-...: who joins and the secret that everything else follows from."""
+    return _letters(bytes([3 if who == "guest" else 4]) + secret)
+
+
 def invite(key, addresses, port, who="guest"):
     """F1-XXXXX-...: who joins, their key, the port, the host's addresses and a checksum."""
     raw = bytes([1 if who == "guest" else 2]) + key + struct.pack("!H", port)
     for a in addresses[:6]:
         packed = ipaddress.ip_address(a).packed
         raw += bytes([len(packed)]) + packed
-    raw += bytes.fromhex(digest(raw.hex())[:8])
-    text = base64.b32encode(raw).decode("ascii").rstrip("=")
-    return "F1-" + "-".join(text[i : i + 6] for i in range(0, len(text), 6))
+    return _letters(raw)
 
 
 def read_invite(text):
@@ -356,9 +389,13 @@ def read_invite(text):
         raw = base64.b32decode(letters + "=" * (-len(letters) % 8))
     except ValueError:
         raise Refused(bad) from None
-    check(len(raw) >= 39 and raw[0] in (1, 2), bad)
+    short = len(raw) == 16 and raw[0] in (3, 4)
+    check(short or (len(raw) >= 39 and raw[0] in (1, 2)), bad)
     body, mark = raw[:-4], raw[-4:]
     check(bytes.fromhex(digest(body.hex())[:8]) == mark, bad)
+    if short:
+        who = "guest" if raw[0] == 3 else "host"
+        return dict(who=who, key=join_key(body[1:]), port=PORT, addresses=[])
     key, port = body[1:33], struct.unpack("!H", body[33:35])[0]
     addresses, at = [], 35
     while at < len(body):

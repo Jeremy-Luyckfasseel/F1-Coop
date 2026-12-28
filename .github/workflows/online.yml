@@ -1,0 +1,23 @@
+# Two computers at GitHub find each other over the real internet with a throwaway career.
+name: Online
+on:
+  workflow_dispatch:
+  push:
+    paths: [coop/meet.py, coop/network.py, tools/online.py, .github/workflows/online.yml]
+permissions:
+  contents: read
+jobs:
+  meet:
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [host, guest]
+        how: [normal, relay]
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.15"
+      - run: python -X utf8 tools/online.py ${{ matrix.role }} "${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.how }}" ${{ matrix.how }}

@@ -23,7 +23,7 @@ class Link(Folder):
         network.create(self.home, career.new("T", "Ann", "Ben"))
         self.serve()
         keys = json.loads((self.home / "keys.json").read_text())
-        self.keys = {w: bytes.fromhex(k) for w, k in keys.items() if w != "here"}
+        self.keys = {w: bytes.fromhex(k) for w, k in keys.items() if w in career.PLAYERS}
 
     def serve(self, port=0):
         self.server = network.open_server(self.home, port, everyone=False)
@@ -103,6 +103,15 @@ class Link(Folder):
         self.assertEqual(seen["state"]["players"]["host"], "Quick")
         self.assertLess(time.monotonic() - begin, 3)
 
+    def test_compressed_answers_stay_within_the_limit(self):
+        import io
+        import struct
+        import zlib
+
+        for body in (zlib.compress(b"[" + b" " * 9_000_000 + b"]"), zlib.compress(b"[]")[:-3], b"xx"):
+            with self.assertRaises(ConnectionError):
+                network._receive(io.BytesIO(struct.pack("!I", len(body)) + body), 100_000)
+
     def test_fifty_clicks_at_once_all_count_once(self):
         def click(i):
             who = career.PLAYERS[i % 2]
@@ -129,10 +138,11 @@ class Link(Folder):
 
     def test_mirror_is_a_complete_copy(self):
         import base64
+        import zlib
 
         self.ask("host", "simulate", {}, self.ask("host"))
         self.ask("guest", "simulate", {}, self.ask("guest"))
-        (self.folder / "m.sqlite").write_bytes(base64.b64decode(self.ask("guest", "mirror")))
+        (self.folder / "m.sqlite").write_bytes(zlib.decompress(base64.b64decode(self.ask("guest", "mirror"))))
         copy = network.adopt(self.folder / "m.sqlite", self.folder / "taken")
         self.assertEqual(copy.read()["state"], self.ask("host")["state"])
         self.assertNotEqual(
@@ -148,6 +158,18 @@ class Invites(unittest.TestCase):
             for text in (code, code.lower(), f"  {code}\n", code.replace("-", " ")):
                 self.assertEqual(network.read_invite(text), dict(who="guest", key=key, port=28516, addresses=found))
             self.assertEqual(network.read_invite(network.invite(key, found, 1, "host"))["who"], "host")
+
+    def test_short_codes(self):
+        secret = bytes(range(11))
+        for who in career.PLAYERS:
+            code = network.short_invite(secret, who)
+            self.assertLess(len(code), 36)
+            for text in (code, code.lower().replace("-", " ")):
+                self.assertEqual(network.read_invite(text), dict(who=who, key=network.join_key(secret), port=network.PORT, addresses=[]))
+            for i, ch in enumerate(code[3:], 3):
+                if ch != "-":
+                    with self.assertRaises(Refused):
+                        network.read_invite(code[:i] + ("A" if ch != "A" else "B") + code[i + 1 :])
 
     def test_mistakes_are_caught(self):
         code = network.invite(bytes(range(32)), ["100.64.1.2"], 28516)
