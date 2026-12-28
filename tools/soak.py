@@ -715,6 +715,7 @@ def robot(number, seconds, folder):
         end, clicks = time.monotonic() + seconds, 0
         while time.monotonic() < end:
             clicks += 1
+            time.sleep(0.02)
             for side, window in windows.items():
                 done = edge.js(window, ROBOT, r.random(), r.random(), r.choice(texts))
                 did[re.sub(r"[\d.]+", "#", done)] += 1
@@ -731,7 +732,8 @@ def robot(number, seconds, folder):
                     v = side.view()
                     if v["career"] is None and v["careers"]:
                         side.do("open", id=v["careers"][0]["id"])
-            if clicks % 40 == 0 and two.host.save().read()["state"]["phase"] == "weekend":
+            now = two.host.save().read()["state"]
+            if clicks % 40 == 0 and now["phase"] == "weekend" and career.context(now)["track"] is not None:
                 two.drive(r.choice([two.sides, two.sides, two.sides[:1], two.sides[1:]]))
         for side, window in windows.items():
             edge.js(window, "for (const d of document.querySelectorAll('dialog')) d.close()")
@@ -745,10 +747,10 @@ def robot(number, seconds, folder):
             if side.log():
                 odd[f"errors.log of {side.who}{side.log()}"] = ""
         print(f"{sum(did.values())} clicks, now {s['year']} round {s['round']} {s['phase']}, {s['events']} sessions\n", dict(did.most_common()))
-        for what, where in odd.items():
-            print("ODD:", what, "|", where)
         return bool(odd)
     finally:
+        for what, where in odd.items():
+            print("ODD:", what, "|", where)
         edge.run.kill()
         two.stop()
 
