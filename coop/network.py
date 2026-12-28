@@ -1,0 +1,322 @@
+"""The encrypted link between the two PCs. The game's own traffic never goes through here.
+
+The host's PC keeps the career. Both apps talk to it over TLS 1.3 with a random 256-bit key per
+player (from the invite code), so nobody without the code can connect or read along.
+"""
+
+import base64
+import ipaddress
+import json
+import secrets
+import socket
+import socketserver
+import sqlite3
+import ssl
+import struct
+import threading
+import time
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+
+from . import VERSION
+from .career import PLAYERS, Refused, Stale, check, digest, encode
+from .store import Store
+
+PORT = 28516
+MAX_REQUEST = 256 * 1024
+MAX_REPLY = 64 * 1024 * 1024
+WAIT = 20  # seconds a "watch" stays open before it answers without news
+
+
+def _context(server):
+    check(getattr(ssl, "HAS_PSK", False), "This Python has no pre-shared-key TLS")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    if server:
+        ctx.num_tickets = 0
+    else:
+        # Both sides prove they have the invite key, which replaces certificates.
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def _send(sock, data, limit):
+    body = encode(data)
+    check(0 < len(body) <= limit, "The message is too large")
+    sock.sendall(struct.pack("!I", len(body)) + body)
+
+
+def _receive(stream, limit):
+    header = stream.read(4)
+    if len(header) != 4:
+        raise ConnectionError("The connection closed")
+    size = struct.unpack("!I", header)[0]
+    if not 0 < size <= limit:
+        raise ConnectionError("Unexpected message")
+    body = stream.read(size)
+    if len(body) != size:
+        raise ConnectionError("The connection closed")
+    return json.loads(body)
+
+
+def _tune(sock):
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+
+
+@contextmanager
+def connection(address, who, key, timeout=6):
+    """One authenticated stream. A write is never repeated automatically."""
+    check(who in PLAYERS and len(key) == 32, "The invite code is damaged")
+    ctx = _context(False)
+    ctx.set_psk_client_callback(lambda hint: (who, key))
+    with socket.create_connection(address, timeout=timeout) as raw:
+        _tune(raw)
+        with ctx.wrap_socket(raw) as sock, sock.makefile("rb") as stream:
+            if sock.getpeercert(binary_form=True) is not None:
+                raise ConnectionError("That isn't your friend's F1 Co-op")
+            sock.settimeout(WAIT + 15)
+            yield partial(_exchange, sock, stream)
+
+
+def request(address, who, key, op="show", payload=None, snap=None):
+    with connection(address, who, key) as send:
+        return send(op, payload, snap)
+
+
+def _exchange(sock, stream, op="show", payload=None, snap=None):
+    msg = dict(version=VERSION, op=op, payload=payload or {})
+    if snap is not None:
+        msg.update(base=snap["version"], career=snap["state"]["career"])
+    _send(sock, msg, MAX_REQUEST)
+    reply = _receive(stream, MAX_REPLY)
+    if "error" in reply:
+        raise (Stale if reply.get("stale") else Refused)(reply["error"])
+    result = reply["data"]
+    if isinstance(result, dict) and "state" in result:
+        check(digest(result["state"]) == result["checksum"], "The save arrived damaged")
+    return result
+
+
+class Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        raw = self.request
+        raw.settimeout(12)
+        actor = None
+
+        def identify(identity):
+            nonlocal actor
+            actor = identity
+            local = ipaddress.ip_address(self.client_address[0]).is_loopback
+            if actor == "host" and not local:
+                return b""
+            return self.server.keys.get(identity, b"")
+
+        try:
+            _tune(raw)
+            ctx = _context(True)
+            ctx.set_psk_server_callback(identify)
+            with (
+                ctx.wrap_socket(raw, server_side=True) as sock,
+                sock.makefile("rb") as stream,
+            ):
+                if actor not in PLAYERS:
+                    return
+                sock.settimeout(WAIT * 3)
+                while True:
+                    msg = _receive(stream, MAX_REQUEST)
+                    try:
+                        reply = {"data": self.server.dispatch(actor, msg)}
+                    except Refused as exc:
+                        reply = {"error": str(exc), "stale": isinstance(exc, Stale)}
+                    except sqlite3.Error:
+                        reply = {"error": "The host couldn't write the save. Is the disk full?"}
+                    except (
+                        KeyError,
+                        IndexError,
+                        TypeError,
+                        AttributeError,
+                        ValueError,
+                        RecursionError,
+                        OverflowError,
+                    ):
+                        reply = {"error": "Malformed request"}
+                    _send(sock, reply, MAX_REPLY)
+        except (OSError, ValueError, EOFError, RecursionError):
+            return
+
+
+class Server(socketserver.ThreadingTCPServer):
+    """Holds the career. Also remembers who is online and what each PC reports about its game."""
+
+    daemon_threads = True
+    block_on_close = False
+    allow_reuse_address = False
+
+    def __init__(self, address, store, keys):
+        self.keys = keys
+        self.store = store
+        self.slots = threading.BoundedSemaphore(24)
+        self.news = threading.Condition()
+        self.revision = 1
+        self.seen = {}
+        self.status = {}
+        super().__init__(address, Handler)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, request, client_address):
+        pass  # a dropped connection is normal; the client reconnects by itself
+
+    def wake(self):
+        with self.news:
+            self.revision += 1
+            self.news.notify_all()
+
+    def online(self):
+        now = time.monotonic()
+        return {w: now - self.seen.get(w, -1e9) < WAIT + 10 for w in PLAYERS}
+
+    def snapshot(self):
+        snap = self.store.read()
+        snap.update(revision=self.revision, online=self.online(), status=self.status)
+        return snap
+
+    def dispatch(self, who, msg):
+        check(isinstance(msg, dict), "Malformed request")
+        check(
+            msg.get("version") == VERSION,
+            f"You need the same F1 Co-op version. The host has {VERSION}",
+        )
+        op, payload = msg["op"], msg["payload"]
+        was = self.online()[who]
+        self.seen[who] = time.monotonic()
+        if not was:
+            self.wake()
+        if op == "show":
+            return self.snapshot()
+        if op == "watch":
+            known = payload["revision"]
+            with self.news:
+                self.news.wait_for(lambda: self.revision != known, timeout=WAIT)
+            self.seen[who] = time.monotonic()
+            return self.snapshot()
+        if op == "status":
+            clean = encode(payload)
+            check(len(clean) < 8000, "Malformed request")
+            if self.status.get(who) != payload:
+                self.status = {**self.status, who: payload}
+                self.wake()
+            return True
+        if op == "leave":
+            self.seen.pop(who, None)
+            self.wake()
+            return True
+        if op == "versions":
+            return self.store.versions()
+        if op == "history":
+            return self.store.history(payload.get("limit", 1000))
+        if op == "mirror":
+            return self.mirror()
+        self.store.write(who, msg["career"], msg["base"], op, payload)
+        self.wake()
+        return self.snapshot()
+
+    def mirror(self):
+        """The whole save for the guest's PC, so a broken host PC can't take the career along."""
+        copy = self.store.path.with_name(f"mirror-{secrets.token_hex(4)}.sqlite")
+        try:
+            self.store.backup(copy)
+            return base64.b64encode(copy.read_bytes()).decode("ascii")
+        finally:
+            copy.unlink(missing_ok=True)
+
+
+def open_server(folder, port=PORT, everyone=True):
+    """Start hosting the career in this folder. The caller runs serve_forever in a thread."""
+    folder = Path(folder)
+    store = Store(folder / "career.sqlite")
+    check(store.path.is_file(), "There is no career in that folder")
+    store.verify()
+    keys = json.loads((folder / "keys.json").read_text(encoding="ascii"))
+    keys = {w: bytes.fromhex(keys[w]) for w in PLAYERS}
+    check(
+        keys["host"] != keys["guest"] and all(len(k) == 32 for k in keys.values()),
+        "The invite keys are damaged",
+    )
+    return Server(("0.0.0.0" if everyone else "127.0.0.1", port), store, keys)
+
+
+def write_keys(folder):
+    keys = {w: secrets.token_hex(32) for w in PLAYERS}
+    (Path(folder) / "keys.json").write_text(json.dumps(keys), encoding="ascii")
+
+
+def create(folder, state):
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=False)
+    write_keys(folder)
+    return Store(folder / "career.sqlite").create(state)
+
+
+def adopt(backup, folder):
+    """Continue from a backup or the guest's copy in a new folder, with a new invite code."""
+    folder = Path(folder)
+    source = Store(backup)
+    check(source.path.is_file(), "That backup doesn't exist")
+    folder.mkdir(parents=True, exist_ok=False)
+    source.backup(folder / "career.sqlite")
+    write_keys(folder)
+    return Store(folder / "career.sqlite").verify()
+
+
+# ---------------------------------------------------------------- invite codes
+
+
+def invite(key, addresses, port):
+    """F1-XXXXX-...: the guest key, the port, the host's addresses and a checksum."""
+    raw = bytes([1]) + key + struct.pack("!H", port)
+    for a in addresses[:6]:
+        packed = ipaddress.ip_address(a).packed
+        raw += bytes([len(packed)]) + packed
+    raw += bytes.fromhex(digest(raw.hex())[:8])
+    text = base64.b32encode(raw).decode("ascii").rstrip("=")
+    return "F1-" + "-".join(text[i : i + 6] for i in range(0, len(text), 6))
+
+
+def read_invite(text):
+    letters = "".join(ch for ch in str(text).upper() if ch.isalnum())
+    bad = "That invite code isn't complete. Copy it again"
+    check(letters.startswith("F1"), bad)
+    letters = letters[2:]
+    try:
+        raw = base64.b32decode(letters + "=" * (-len(letters) % 8))
+    except ValueError:
+        raise Refused(bad) from None
+    check(len(raw) >= 39 and raw[0] == 1, bad)
+    body, mark = raw[:-4], raw[-4:]
+    check(bytes.fromhex(digest(body.hex())[:8]) == mark, bad)
+    key, port = body[1:33], struct.unpack("!H", body[33:35])[0]
+    addresses, at = [], 35
+    while at < len(body):
+        size = body[at]
+        check(size in (4, 16) and at + 1 + size <= len(body), bad)
+        addresses.append(str(ipaddress.ip_address(body[at + 1 : at + 1 + size])))
+        at += 1 + size
+    return dict(key=key, port=port, addresses=addresses)

@@ -1,0 +1,859 @@
+"""The app on each PC: keeps the link alive, counts results, restarts the game, serves the window."""
+
+import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+from pathlib import Path
+import queue
+import secrets
+import shutil
+import sqlite3
+import ssl
+import threading
+import time
+import traceback
+
+from . import VERSION, career, cars, live, network, packs, pc, view
+from .career import Offline, Refused, Stale, check
+
+HOME = Path(os.environ.get("COOP_HOME") or Path(os.environ["LOCALAPPDATA"]) / "F1Coop")
+DEFAULTS = dict(
+    name="",
+    careers=[],
+    port=network.PORT,
+    telemetry_port=live.PORT,
+    telemetry_before=None,
+    launch="steam",
+    launch_mods=None,
+    auto_restart=False,
+    last=None,
+)
+LINK_ERRORS = (OSError, ssl.SSLError, EOFError)
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part")
+    part.write_text(json.dumps(value, indent=1, ensure_ascii=False), encoding="utf-8")
+    os.replace(part, path)
+
+
+class App:
+    def __init__(self, home=HOME, sounds=True, everyone=True):
+        self.home = Path(home).resolve()
+        self.everyone = everyone  # let other PCs connect, not only this one
+        self.sounds = sounds
+        self.lock = threading.RLock()
+        self.changed = threading.Condition()
+        self.revision = 1
+        self.settings = dict(DEFAULTS)
+        file = self.home / "settings.json"
+        if file.is_file():
+            try:
+                stored = json.loads(file.read_text(encoding="utf-8"))
+                self.settings.update({k: stored[k] for k in DEFAULTS if k in stored})
+            except (ValueError, TypeError):
+                shutil.copy(file, file.with_suffix(".damaged"))
+        self.notices = []
+        self.router = None
+        self.link = None
+        self.pool = ThreadPoolExecutor(4)
+
+    # ------------------------------------------------------------ settings and small things
+
+    def save(self):
+        with self.lock:
+            write_json(self.home / "settings.json", self.settings)
+
+    def log_error(self, exc):
+        """Unexpected errors go to errors.log, so a problem on one PC can be looked at later."""
+        try:
+            self.home.mkdir(parents=True, exist_ok=True)
+            file = self.home / "errors.log"
+            old = file.read_text("utf-8")[-200_000:] if file.is_file() else ""
+            now = time.strftime("%Y-%m-%d %H:%M:%S")
+            text = "".join(traceback.format_exception(exc))
+            file.write_text(f"{old}{now} F1 Co-op {VERSION}\n{text}\n", "utf-8")
+        except (OSError, ValueError):
+            pass
+
+    def later(self, job, *args):
+        """Run a job in the background."""
+
+        def run():
+            try:
+                job(*args)
+            except Exception as exc:
+                self.log_error(exc)
+
+        self.pool.submit(run)
+
+    def poke(self):
+        with self.changed:
+            self.revision += 1
+            self.changed.notify_all()
+
+    def notice(self, text, kind="info"):
+        with self.lock:
+            self.notices.append(dict(id=secrets.token_hex(4), text=text, kind=kind))
+            del self.notices[:-6]
+        self.poke()
+
+    def chime(self, urgent=False):
+        if self.sounds:
+            pc.chime(urgent)
+
+    def entry(self, career_id):
+        for item in self.settings["careers"]:
+            if item["id"] == career_id:
+                return item
+        raise Refused("That career isn't on this PC")
+
+    # ------------------------------------------------------------ starting, joining, leaving
+
+    def new_career(self, p):
+        check(self.link is None, "Close the open career first")
+        state = career.new(
+            p.get("name") or "Our career",
+            p.get("host") or self.settings["name"] or "Host",
+            p.get("guest") or "Friend",
+            p.get("first", 2016),
+            p.get("last", 2026),
+            p.get("contracts", "real"),
+        )
+        folder = self.home / "careers" / state["career"]
+        network.create(folder, state)
+        self.settings["name"] = state["players"]["host"]
+        self._add(
+            dict(id=state["career"], role="host", name=state["name"], folder=str(folder))
+        )
+        self.open_career(state["career"])
+
+    def join_career(self, p):
+        check(self.link is None, "Close the open career first")
+        code = network.read_invite(p.get("code", ""))
+        name = career.clean_name(p.get("name") or self.settings["name"] or "Guest")
+        self.settings["name"] = name
+        found = reach(code["addresses"], code["port"], code["key"])
+        state = found["snap"]["state"]
+        career_id = state["career"]
+        known = [c for c in self.settings["careers"] if c["id"] == career_id]
+        check(
+            not known or known[0]["role"] == "guest",
+            "You host this career on this PC. Open it from your list",
+        )
+        self._add(
+            dict(
+                id=career_id,
+                role="guest",
+                name=state["name"],
+                key=code["key"].hex(),
+                port=code["port"],
+                addresses=[found["address"]]
+                + [a for a in code["addresses"] if a != found["address"]],
+            )
+        )
+        if state["players"]["guest"] != name:
+            to = (found["address"], code["port"])
+            for _ in range(5):
+                try:
+                    snap = network.request(to, "guest", code["key"])
+                    network.request(to, "guest", code["key"], "rename", dict(name=name), snap)
+                    break
+                except Stale:
+                    continue  # the host clicked something at the same moment
+                except LINK_ERRORS:
+                    break  # the name can still be changed under Settings
+        self.open_career(career_id)
+
+    def _add(self, item):
+        with self.lock:
+            rest = [c for c in self.settings["careers"] if c["id"] != item["id"]]
+            self.settings["careers"] = [item, *rest]
+            self.save()
+
+    def open_career(self, career_id):
+        check(self.link is None, "Close the open career first")
+        self.link = Link(self, self.entry(career_id))
+        self.settings["last"] = career_id
+        self.save()
+        self.poke()
+
+    def close_career(self):
+        link, self.link = self.link, None
+        if link:
+            link.stop()
+        self.close_port()
+        self.poke()
+
+    def take_over(self, career_id):
+        """The guest continues from the copy on this PC, for when the host's PC is gone."""
+        check(self.link is None, "Close the open career first")
+        item = self.entry(career_id)
+        check(item["role"] == "guest", "You already host this career")
+        copy = self.home / "copies" / f"{career_id}.sqlite"
+        check(copy.is_file(), "There is no copy of this career on this PC yet")
+        self._adopt(copy, item["name"])
+
+    def restore_file(self, career_id, name):
+        """Continue from one of the automatic backups in a new folder."""
+        check(self.link is None, "Close the open career first")
+        item = self.entry(career_id)
+        check(item["role"] == "host", "Only the host has backups")
+        source = Path(item["folder"]) / "backups" / Path(str(name)).name
+        self._adopt(source, item["name"])
+
+    def _adopt(self, source, name):
+        folder = self.home / "careers" / f"{int(time.time())}-{secrets.token_hex(3)}"
+        store = network.adopt(source, folder)
+        career_id = store.read()["state"]["career"]
+        self._add(dict(id=career_id, role="host", name=name, folder=str(folder)))
+        self.open_career(career_id)
+
+    def forget(self, career_id):
+        """Take a career off the list. Its files stay on the disk."""
+        check(self.link is None, "Close the open career first")
+        self.entry(career_id)
+        with self.lock:
+            self.settings["careers"] = [
+                c for c in self.settings["careers"] if c["id"] != career_id
+            ]
+            self.save()
+
+    # ------------------------------------------------------------ this PC
+
+    def open_port(self):
+        check(self.link and self.link.role == "host", "Only the host needs this")
+        router = pc.Router()
+        self.link.public = router.map(self.link.server.server_address[1])
+        self.router = router
+        self.notice("Your router lets your friend in. Send the new invite code")
+
+    def close_port(self):
+        router, self.router = self.router, None
+        if router:
+            router.unmap()
+
+    def telemetry_on(self):
+        before = pc.enable_telemetry(self.settings["telemetry_port"])
+        if self.settings["telemetry_before"] is None:
+            self.settings["telemetry_before"] = before
+        self.save()
+        self.notice("Telemetry is on. Results now count by themselves")
+
+    def telemetry_restore(self):
+        check(self.settings["telemetry_before"], "The game's own setting is still in place")
+        pc.write_telemetry(self.settings["telemetry_before"])
+        self.settings["telemetry_before"] = None
+        self.save()
+
+    def change_settings(self, p):
+        clean = {}
+        if "name" in p:
+            clean["name"] = career.clean_name(p["name"])
+        for key in ("port", "telemetry_port"):
+            if key in p:
+                check(
+                    type(p[key]) is int and 1024 <= p[key] <= 65535,
+                    "Ports are between 1024 and 65535",
+                )
+                clean[key] = p[key]
+        if "auto_restart" in p:
+            clean["auto_restart"] = p["auto_restart"] is True
+        for key in ("launch", "launch_mods"):
+            if key in p:
+                value = p[key]
+                check(
+                    value in ("steam", None)
+                    or (
+                        isinstance(value, str)
+                        and value.lower().endswith(".exe")
+                        and Path(value).is_file()
+                    ),
+                    "Choose the program's .exe file",
+                )
+                clean[key] = value
+        self.settings.update(clean)
+        self.save()
+        self.poke()
+
+    def launcher_for(self, year):
+        """Where this year's cars are started from: the game itself, or Swofty Launcher."""
+        if year >= 2025:
+            return self.settings["launch"] or "steam"
+        chosen = self.settings["launch_mods"] or packs.launcher()
+        check(chosen, "Install Swofty Launcher for the 2016 to 2024 cars")
+        return str(chosen)
+
+    def upgrades_on(self):
+        """Put this round's upgrades on the real cars, through Swofty Launcher."""
+        check(self.link and self.link.snap, "Open a career first")
+        version = cars.install(self.link.snap["state"])
+        self.notice(f"Upgrades for this round are on the cars (version {version})")
+
+    def start_game(self):
+        year = self.link.snap["state"]["year"] if self.link and self.link.snap else 2026
+        pc.start_program(self.launcher_for(year))
+
+    def restart_game(self, year):
+        """Both PCs do this at the same moment once you both agree on a restart."""
+        try:
+            if pc.game_running():
+                self.notice("Restarting: closing F1 25")
+                pc.close_game()
+                time.sleep(4)  # let Steam notice the game has closed
+            pc.start_program(self.launcher_for(year))
+            self.notice("Restarting: F1 25 is starting again")
+        except Refused as exc:
+            self.notice(str(exc), "error")
+        except OSError:
+            self.notice("F1 25 couldn't be started. Start it yourself", "error")
+
+    # ------------------------------------------------------------ the window's view
+
+    def view(self):
+        link = self.link
+        s = self.settings
+        now = pc.telemetry()
+        return dict(
+            version=VERSION,
+            revision=self.revision,
+            notices=self.notices,
+            name=s["name"],
+            careers=[
+                dict(
+                    id=c["id"],
+                    role=c["role"],
+                    name=c["name"],
+                    copy=(self.home / "copies" / f"{c['id']}.sqlite").is_file(),
+                    backups=[] if link else backups(c),
+                )
+                for c in s["careers"]
+            ],
+            settings={
+                k: s[k]
+                for k in ("port", "telemetry_port", "auto_restart", "launch", "launch_mods")
+            },
+            pc=dict(
+                game=pc.steam_game() is not None or s["launch"] != "steam",
+                running=pc.game_running(),
+                telemetry=bool(
+                    now and now["on"] and now["port"] == s["telemetry_port"] and now["local"]
+                ),
+                telemetry_known=now is not None,
+                telemetry_changed=s["telemetry_before"] is not None,
+                vpn=pc.has_vpn(),
+                swofty=bool(s["launch_mods"] or packs.launcher()),
+            ),
+            career=link.view() if link else None,
+        )
+
+    def wait(self, known, timeout=20):
+        with self.changed:
+            self.changed.wait_for(lambda: self.revision != known, timeout=timeout)
+        return self.view()
+
+    def do(self, op, p):
+        """Everything the window's buttons can do."""
+        simple = {
+            "new": lambda: self.new_career(p),
+            "join": lambda: self.join_career(p),
+            "open": lambda: self.open_career(p.get("id")),
+            "close": self.close_career,
+            "take_over": lambda: self.take_over(p.get("id")),
+            "restore_file": lambda: self.restore_file(p.get("id"), p.get("file")),
+            "forget": lambda: self.forget(p.get("id")),
+            "open_port": self.open_port,
+            "telemetry_on": self.telemetry_on,
+            "telemetry_restore": self.telemetry_restore,
+            "settings": lambda: self.change_settings(p),
+            "start_game": self.start_game,
+            "upgrades_on": self.upgrades_on,
+        }
+        if op in simple:
+            simple[op]()
+            self.poke()
+            return None
+        check(self.link is not None, "Open a career first")
+        if op in ("history", "versions"):
+            return self.link.ask(op)
+        if op == "send_result":
+            return self.link.send_held(p.get("uid"))
+        if op == "drop_result":
+            return self.link.drop_held(p.get("uid"))
+        if op == "typed_result":
+            return self.link.send_typed(p.get("rows"))
+        check(op in ACTIONS, "Unknown action")
+        self.link.act(op, p, p.pop("at", None))
+        return None
+
+    def stop(self):
+        self.close_career()
+        self.pool.shutdown(wait=False)
+
+
+ACTIONS = {
+    "rename",
+    "seat",
+    "upgrade",
+    "negotiate",
+    "sign",
+    "begin",
+    "accept",
+    "simulate",
+    "skip",
+    "substitute",
+    "restart",
+    "undo",
+    "cancel",
+    "decline",
+    "restore",
+}
+ANYTIME = {"rename", "undo", "restore", "cancel", "decline"}  # these don't depend on the current session
+
+
+def backups(item):
+    """The automatic backups of a career this PC hosts, newest first."""
+    if item["role"] != "host":
+        return []
+    return sorted(
+        (p.name for p in (Path(item["folder"]) / "backups").glob("*.sqlite")), reverse=True
+    )
+
+
+def reach(addresses, port, key):
+    """Try all of the host's addresses at once and use the first that answers."""
+    check(addresses, "The invite code has no address. Ask for a new one")
+    refused = None
+    pool = ThreadPoolExecutor(len(addresses))
+    try:
+        jobs = {
+            pool.submit(network.request, (a, port), "guest", key): a for a in addresses
+        }
+        for job in as_completed(jobs):
+            try:
+                return dict(address=jobs[job], snap=job.result())
+            except Refused as exc:
+                refused = exc
+            except LINK_ERRORS:
+                continue
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if refused:
+        raise refused
+    raise Refused(
+        "Your friend's PC doesn't answer. Is their F1 Co-op open, and are you both on "
+        "the same Tailscale network?"
+    )
+
+
+def place(s):
+    """The moment in the career an action was meant for."""
+    return [s["year"], s["round"], s["index"], s["phase"], s["attempt"]]
+
+
+class Link:
+    """One open career: the host's server, the connection, telemetry and the shared state."""
+
+    def __init__(self, app, item):
+        self.app, self.item = app, item
+        self.role = item["role"]
+        self.snap = None
+        self.error = ""
+        self.connected = False
+        self.running = True
+        self.public = None
+        self.server = self.listener = self.hotkey = None
+        self.listener_error = ""
+        self.held = {}  # finished sessions that wait for this player, by UID
+        self.outbox = queue.Queue()
+        self.last_status = None
+        self.restarts = None
+        self.seen_votes = None
+        self.mirrored = None
+        self.withdrawn = False  # this player took their own request back
+        if self.role == "host":
+            folder = Path(item["folder"])
+            try:
+                self.server = network.open_server(
+                    folder, app.settings["port"], app.everyone
+                )
+            except OSError:
+                raise Refused(
+                    f"Port {app.settings['port']} is in use. Is this career already open?"
+                ) from None
+            self.server.wake()
+            threading.Thread(target=self.server.serve_forever, daemon=True).start()
+            keys = json.loads((folder / "keys.json").read_text(encoding="ascii"))
+            self.key = bytes.fromhex(keys["host"])
+            self.guest_key = bytes.fromhex(keys["guest"])
+            self.addresses = ["127.0.0.1"]
+            self.port = self.server.server_address[1]
+        else:
+            self.key = bytes.fromhex(item["key"])
+            self.addresses = list(item["addresses"])
+            self.port = item["port"]
+        self.address = self.addresses[0]
+        self._listen()
+        if app.sounds:
+            self.hotkey = pc.Hotkey(self.restart_key)
+            self.hotkey.start()
+        threading.Thread(target=self._follow, daemon=True).start()
+        threading.Thread(target=self._report, daemon=True).start()
+
+    def _listen(self):
+        try:
+            self.listener = live.Listener(self.on_game, self.app.settings["telemetry_port"])
+            self.listener.start()
+            self.listener_error = ""
+        except Refused as exc:
+            self.listener = None
+            self.listener_error = str(exc)
+
+    def stop(self):
+        self.running = False
+        try:
+            if self.connected:
+                self._request("leave")
+        except (Refused, *LINK_ERRORS):
+            pass
+        if self.listener:
+            self.listener.stop()
+        if self.hotkey:
+            self.hotkey.stop()
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+
+    # ------------------------------------------------------------ staying connected
+
+    def _request(self, op, payload=None, snap=None):
+        return network.request(
+            (self.address, self.port), self.role, self.key, op, payload, snap
+        )
+
+    def _follow(self):
+        """Hold one connection open and take over every change as it happens."""
+        delay = 0.5
+        while self.running:
+            try:
+                if self.role == "guest" and not self.connected and self.error:
+                    self.address = reach(self.addresses, self.port, self.key)["address"]
+                with network.connection(
+                    (self.address, self.port), self.role, self.key
+                ) as send:
+                    self.take(send("show"))
+                    delay = 0.5
+                    while self.running:
+                        self.take(send("watch", dict(revision=self.snap["revision"])))
+            except Refused as exc:
+                self._lost(str(exc))
+            except LINK_ERRORS:
+                self._lost("Your friend's PC doesn't answer. Trying again")
+            for _ in range(int(delay * 10)):
+                if not self.running:
+                    return
+                time.sleep(0.1)
+            delay = min(5, delay * 2)
+
+    def _lost(self, why):
+        if self.running and (self.connected or self.error != why):
+            self.connected, self.error = False, why
+            self.app.poke()
+
+    def take(self, snap):
+        """A newer state arrived. Older ones can't overwrite it."""
+        with self.app.lock:  # two threads can bring the same news; each change counts once
+            old = self.snap
+            if old and snap["version"] < old["version"]:
+                return
+            self.snap = snap
+            self.connected, self.error = True, ""
+            s = snap["state"]
+            if old and old["state"]["events"] != s["events"]:
+                self.held.clear()  # what waited belonged to a session that has now counted
+            if self.item["name"] != s["name"]:
+                self.item["name"] = s["name"]
+                self.app.save()
+            if old:
+                self._watch_no(old["state"], s)
+            self._watch_restart(s)
+            self._watch_votes(s)
+            self._watch_copy(s)
+            self._recheck(s)
+        self.app.poke()
+
+    def _watch_restart(self, s):
+        before, self.restarts = self.restarts, s["restarts"]
+        if before is None or s["restarts"] <= before:
+            return
+        if s.get("restart_how") == "game":
+            self.app.later(self.app.restart_game, s["year"])
+        else:
+            self.app.notice("Restart agreed. Start the session again from the lobby")
+
+    def _watch_no(self, before, s):
+        """The friend turned a request down: it is gone while nothing else moved."""
+        mine = before["votes"].get(self.role)
+        if mine and self.role not in s["votes"] and place(before) == place(s):
+            if self.withdrawn or before["restarts"] != s["restarts"]:
+                self.withdrawn = False
+            else:
+                self.app.notice(f"{s['players'][career.other(self.role)]} said no")
+
+    def _watch_votes(self, s):
+        """Make a sound when the friend asks for something, and accept restarts if wanted."""
+        friend = career.other(self.role)
+        vote = s["votes"].get(friend)
+        report = s["reports"].get(friend)
+        key = [vote, report and report["uid"]]
+        if key == self.seen_votes:
+            return
+        first, self.seen_votes = self.seen_votes is None, key
+        if first or not vote:
+            return
+        if vote[0] == "restart":
+            if self.app.settings["auto_restart"] and s["votes"].get(self.role) != vote:
+                self.app.later(self._quiet, "restart", dict(how=vote[1]), place(s))
+            else:
+                self.app.chime(urgent=True)
+        elif s["votes"].get(self.role) != vote:
+            self.app.chime()
+
+    def _quiet(self, op, p, at):
+        try:
+            self.act(op, p, at)
+        except Refused as exc:
+            self.app.notice(str(exc), "error")
+
+    def _watch_copy(self, s):
+        """The guest keeps a complete copy after every session."""
+        if self.role != "guest" or self.mirrored == s["history"]:
+            return
+        self.mirrored = s["history"]
+
+        def copy():
+            try:
+                data = base64.b64decode(self._request("mirror"), validate=True)
+                target = self.app.home / "copies" / f"{self.item['id']}.sqlite"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                part = target.with_suffix(".new")
+                part.write_bytes(data)
+                network.Store(part).verify()
+                os.replace(part, target)
+            except (Refused, ValueError, sqlite3.Error, *LINK_ERRORS):
+                self.mirrored = None  # the next change tries again
+
+        self.app.later(copy)
+
+    # ------------------------------------------------------------ doing things
+
+    def ask(self, op):
+        try:
+            return self._request(op)
+        except LINK_ERRORS:
+            raise Offline("Your friend's PC doesn't answer right now") from None
+
+    def act(self, op, p, at=None):
+        """Send one action. If the friend changed something first, look again and repeat it only
+        when the career is still at the same moment."""
+        if self.snap is None:
+            raise Offline("Still connecting. Try again in a moment")
+        if op == "cancel":
+            self.withdrawn = True
+        snap = self.snap
+        at = at or place(snap["state"])
+        for _ in range(6):
+            if place(snap["state"]) != at and op not in ANYTIME:
+                raise Stale("The career just moved on. Look again before you decide")
+            try:
+                self.take(self._request(op, p, snap))
+                return
+            except Stale:
+                pass
+            except LINK_ERRORS:
+                raise Offline("Your friend's PC doesn't answer right now") from None
+            snap = self.ask("show")
+            self.take(snap)
+        raise Stale("You both clicked at once. Try again")
+
+    def restart_key(self):
+        """Ctrl+Alt+R: ask for a restart, or say yes to the friend's."""
+        try:
+            s = self.snap["state"]
+            asked = s["votes"].get(career.other(self.role)) or []
+            how = asked[1] if asked[:1] == ["restart"] else "game"
+            self.act("restart", dict(how=how), place(s))
+            self.app.chime()
+        except (Refused, TypeError) as exc:
+            self.app.notice(str(exc), "error")
+
+    # ------------------------------------------------------------ results from the game
+
+    def on_game(self, game):
+        """Called on the telemetry thread with each finished session."""
+        kind = live.KINDS.get(game["session"]["type"], "")
+        if kind not in ("qualifying", "sprint_qualifying", "race"):
+            return
+        write_json(self.app.home / "results" / f"{game['uid']}.json", game)
+        self.held[game["uid"]] = dict(game=game, tried=False)
+        if self.snap:
+            self._recheck(self.snap["state"])
+        self.app.poke()
+
+    def _judge(self, s, game):
+        """(report, problem) for a finished session against what the career expects now."""
+        try:
+            check(s["phase"] == "weekend", "There is no race weekend right now")
+            rows, notes = live.match(game, career.context(s), career.grid(s), self.role)
+        except Refused as exc:
+            return None, str(exc)
+        uid = f"{self.role}-{game['uid']}"
+        report = dict(
+            context=career.context(s), source="game", uid=uid, rows=rows, notes=notes
+        )
+        return report, ""
+
+    def _recheck(self, s):
+        """Send what is certain. Everything else waits in the window for a click."""
+        for uid, item in list(self.held.items()):
+            if item["tried"]:
+                continue
+            report, problem = self._judge(s, item["game"])
+            if report and not report["notes"]:
+                item["tried"] = True
+                self.outbox.put((uid, report))
+
+    def _report(self):
+        """Sends results and this PC's status. A result stays queued until it has arrived."""
+        while self.running:
+            self._status()
+            try:
+                uid, report = self.outbox.get(timeout=2)
+            except queue.Empty:
+                continue
+            while self.running:
+                s = self.snap["state"] if self.snap else None
+                if s and (
+                    s["phase"] != "weekend" or career.context(s) != report["context"]
+                ):
+                    # Restarted, or your friend's copy of this session already counted.
+                    self.held.pop(uid, None)
+                    break
+                try:
+                    self.act("report", report)
+                    self.held.pop(uid, None)
+                    self.app.notice("Result received from the game")
+                    self.app.chime()
+                    break
+                except Offline:
+                    time.sleep(1)
+                except Stale:
+                    continue  # look at the new state; the check above decides
+                except Refused as exc:
+                    self.held.pop(uid, None)
+                    self.app.notice(str(exc), "error")
+                    break
+            self.app.poke()
+
+    def _status(self):
+        s = self.snap["state"] if self.snap else None
+        status = dict(
+            running=pc.game_running(),
+            telemetry=bool(self.listener and self.listener.heard),
+            now=self.listener.now() if self.listener else None,
+            pack=packs.for_year(s["year"])["ready"] if s else False,
+        )
+        if status == self.last_status or not self.connected:
+            return
+        try:
+            self._request("status", status)
+            self.last_status = status
+        except (Refused, *LINK_ERRORS):
+            pass
+
+    def send_held(self, uid):
+        item = self.held.get(uid)
+        check(item is not None and self.snap, "That result is gone")
+        report, problem = self._judge(self.snap["state"], item["game"])
+        check(report is not None, problem)
+        self.act("report", report)
+        self.held.pop(uid, None)
+
+    def drop_held(self, uid):
+        self.held.pop(uid, None)
+        self.app.poke()
+
+    def send_typed(self, rows):
+        """A finishing order the player typed in, for when telemetry was off."""
+        check(self.snap is not None, "Still connecting. Try again in a moment")
+        s = self.snap["state"]
+        check(isinstance(rows, list), "The result is incomplete")
+        clean = []
+        for i, row in enumerate(rows, 1):
+            check(isinstance(row, dict), "The result is malformed")
+            out = row.get("status", "finished")
+            clean.append(
+                dict(
+                    driver=row.get("driver"),
+                    position=i,
+                    status=out,
+                    laps=0,
+                    best_ms=1 if row.get("fastest") is True else 0,
+                    time_ms=0,
+                    penalty_s=0,
+                )
+            )
+        uid = f"typed-{self.role}-{secrets.token_hex(6)}"
+        self.act(
+            "report",
+            dict(context=career.context(s), source="typed", uid=uid, rows=clean, notes=[]),
+        )
+
+    # ------------------------------------------------------------ for the window
+
+    def invite(self):
+        if self.role != "host":
+            return None
+        found = ([self.public] if self.public else []) + pc.addresses()
+        return network.invite(self.guest_key, found, self.port)
+
+    def view(self):
+        out = dict(
+            role=self.role,
+            connected=self.connected,
+            error=self.error,
+            invite=self.invite(),
+            public=self.public is not None,
+            listener_error=self.listener_error,
+            heard=bool(self.listener and self.listener.heard),
+            hotkey=bool(self.hotkey and self.hotkey.works),
+            held=[],
+            state=None,
+        )
+        if not self.snap:
+            return out
+        s = self.snap["state"]
+        for uid, item in list(self.held.items()):
+            if item["tried"]:
+                continue
+            report, problem = self._judge(s, item["game"])
+            info = item["game"]["session"]
+            out["held"].append(
+                dict(
+                    uid=uid,
+                    kind=live.KINDS.get(info["type"], "session"),
+                    track=info["track"],
+                    notes=report["notes"] if report else [],
+                    problem=problem,
+                    rows=report["rows"] if report else [],
+                )
+            )
+        out.update(
+            at=place(s),
+            online=self.snap["online"],
+            status=self.snap["status"],
+            state=view.build(s, self.role),
+        )
+        return out

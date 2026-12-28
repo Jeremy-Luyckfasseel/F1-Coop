@@ -1,0 +1,219 @@
+"""The save file: every change is a new version, finished sessions are an unbroken hash chain.
+
+SQLite commits each action completely or not at all, so a crash or power cut leaves the last
+finished action in place. After every session a second, checked copy goes to backups/.
+"""
+
+from contextlib import closing
+from pathlib import Path
+import json
+import os
+import sqlite3
+import zlib
+
+from . import career
+from .career import check, digest, encode
+
+KEEP_BACKUPS = 10
+
+
+class Store:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def create(self, state):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        check(not self.path.exists(), "A career is already saved there")
+        with closing(self.connect()) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE versions(n INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    actor TEXT, action TEXT, hash TEXT, body BLOB);
+                CREATE TABLE events(hash TEXT PRIMARY KEY, body BLOB);
+                CREATE TABLE used(uid TEXT PRIMARY KEY);
+            """)
+            self._save(db, 1, "host", "create", state)
+            db.commit()
+        return self
+
+    @staticmethod
+    def _save(db, n, who, op, state):
+        db.execute(
+            "INSERT INTO versions(n,actor,action,hash,body) VALUES(?,?,?,?,?)",
+            (n, who, op, digest(state), zlib.compress(encode(state), 1)),
+        )
+
+    @staticmethod
+    def _decode(blob, expected):
+        try:
+            value = json.loads(zlib.decompress(blob))
+        except (ValueError, zlib.error) as exc:
+            raise career.Refused("The save is damaged. Restore a backup.") from exc
+        check(digest(value) == expected, "The save is damaged. Restore a backup.")
+        return value
+
+    def _load(self, db, n=None):
+        row = db.execute(
+            "SELECT n,hash,body FROM versions WHERE n=COALESCE(?,(SELECT MAX(n) FROM versions))",
+            (n,),
+        ).fetchone()
+        check(row is not None, "That version doesn't exist")
+        state = self._decode(row[2], row[1])
+        check(
+            state.get("schema") == career.SCHEMA,
+            "This save needs a different version of F1 Co-op",
+        )
+        return dict(version=row[0], state=state, checksum=row[1])
+
+    def read(self, version=None):
+        with closing(self.connect()) as db:
+            return self._load(db, version)
+
+    def versions(self, limit=60):
+        """Recent saves, newest first, with where the career was at that point."""
+        with closing(self.connect()) as db:
+            rows = db.execute(
+                "SELECT n,at,actor,action,body FROM versions ORDER BY n DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        out = []
+        for n, at, actor, action, body in rows:
+            s = json.loads(zlib.decompress(body))
+            out.append(
+                dict(
+                    version=n,
+                    at=at,
+                    actor=actor,
+                    action=action,
+                    year=s["year"],
+                    round=s["round"],
+                    phase=s["phase"],
+                    events=s["events"],
+                )
+            )
+        return out
+
+    def history(self, limit=1000):
+        check(type(limit) is int and 1 <= limit <= 1000, "Invalid history size")
+        with closing(self.connect()) as db:
+            return self._events(db, self._load(db)["state"], limit)
+
+    def _events(self, db, s, limit):
+        head = s["history"]
+        out = []
+        for _ in range(min(s["events"], limit)):
+            row = db.execute("SELECT body FROM events WHERE hash=?", (head,)).fetchone()
+            check(row is not None, "The race history is damaged. Restore a backup.")
+            event = self._decode(row[0], head)
+            out.append(event)
+            head = event["parent"]
+        check(limit < s["events"] or not head, "The race history is damaged.")
+        return out
+
+    def verify(self):
+        with closing(self.connect()) as db:
+            check(
+                db.execute("PRAGMA integrity_check").fetchone() == ("ok",),
+                "The save is damaged. Restore a backup.",
+            )
+        self.history(1000)
+        return self
+
+    def backup(self, destination):
+        """Write a checked copy. It replaces destination only once it is complete."""
+        dest = Path(destination)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_suffix(".part")
+        part.unlink(missing_ok=True)
+        with closing(self.connect()) as db, closing(sqlite3.connect(part)) as copy:
+            db.backup(copy)
+            copy.execute("PRAGMA journal_mode=DELETE")
+        Store(part).verify()
+        os.replace(part, dest)
+        return dest
+
+    def autobackup(self):
+        folder = self.path.parent / "backups"
+        s = self.read()["state"]
+        self.backup(folder / f"{s['events']:04}-{s['year']}-r{s['round']:02}.sqlite")
+        for old in sorted(folder.glob("*.sqlite"), key=lambda p: p.stat().st_mtime)[
+            :-KEEP_BACKUPS
+        ]:
+            old.unlink(missing_ok=True)
+
+    def write(self, who, career_id, base, op, payload, *, before_commit=None):
+        check(
+            type(base) is int and isinstance(op, str) and isinstance(payload, dict),
+            "Unknown action",
+        )
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            snap = self._load(db)
+            s = snap["state"]
+            check(career_id == s["career"], "That's a different career")
+            if snap["version"] != base:
+                raise career.Stale("Your friend was just ahead of you. Try again")
+            if op == "restore":
+                version = payload.get("version")
+                check(who == "host", "Only the host can go back to an older save")
+                check(type(version) is int and 1 <= version < base, "Choose an older save")
+                s = self._rewind(db, s, version)
+                event = None
+            else:
+                if op == "report":
+                    uid = payload.get("uid")
+                    seen = db.execute("SELECT 1 FROM used WHERE uid=?", (uid,))
+                    check(
+                        isinstance(uid, str) and seen.fetchone() is None,
+                        "That session already counted",
+                    )
+                event = career.apply(s, who, op, payload)
+            if event == "undo":
+                undone = self._events(db, s, 1)[0]
+                s = self._rewind(db, s, s["before"])
+                db.executemany(
+                    "DELETE FROM used WHERE uid=?",
+                    [(u,) for u in undone["uids"].values()],
+                )
+                career.say(s, f"You took back {undone['event']}.")
+            elif event is not None:
+                event["parent"] = s["history"]
+                s["history"] = digest(event)
+                s["events"] += 1
+                s["before"] = base
+                db.execute(
+                    "INSERT OR IGNORE INTO events VALUES(?,?)",
+                    (s["history"], zlib.compress(encode(event))),
+                )
+                db.executemany(
+                    "INSERT OR IGNORE INTO used VALUES(?)",
+                    [(u,) for u in event["uids"].values()],
+                )
+            if digest(s) == snap["checksum"]:
+                db.rollback()
+                return snap
+            self._save(db, base + 1, who, op, s)
+            if before_commit is not None:
+                before_commit()
+            db.commit()
+            result = self._load(db, base + 1)
+        if event is not None:
+            try:
+                self.autobackup()
+            except (OSError, sqlite3.Error):
+                pass  # the save itself is committed; a full disk must not lose the race
+        return result
+
+    def _rewind(self, db, s, version):
+        """An older state as the new head. Attempts never repeat, so late results can't match."""
+        prior = self._load(db, version)["state"]
+        self._events(db, prior, 1000)
+        prior.update(attempt=s["attempt"], restarts=s["restarts"], players=s["players"])
+        career.reset_attempt(prior)
+        return prior

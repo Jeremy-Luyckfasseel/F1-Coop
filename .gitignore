@@ -8,3 +8,4 @@ local/
 dist/
 private/
 f1-multiplayer/
+.claude/

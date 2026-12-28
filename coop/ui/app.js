@@ -1,0 +1,575 @@
+"use strict";
+// The window. It draws whatever the app on this PC reports and sends button clicks back.
+
+const TOKEN = document.querySelector("meta[name=coop]").content;
+const $ = (id) => document.getElementById(id);
+const PAGES = [["race", "Race weekend"], ["car", "Car upgrades"], ["contracts", "Contracts"],
+  ["standings", "Standings"], ["season", "Season"], ["settings", "Settings"]];
+const KINDS = { qualifying: "Qualifying", sprint_qualifying: "Sprint qualifying", sprint: "Sprint", race: "Race" };
+const OUT = { finished: "Finished", dnf: "Didn't finish", dsq: "Disqualified", nc: "Not classified", retired: "Retired", dns: "Didn't start" };
+const ui = { page: "race", draft: {}, busy: false, seen: new Set(), log: null, saves: null };
+let V = null, C = null, S = null, lost = false;
+
+// ------------------------------------------------------------ small helpers
+
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "style") el.style.cssText = v;
+    else if (k === "value") el.value = v;
+    else if (v === true) el.setAttribute(k, "");
+    else el.setAttribute(k, v);
+  }
+  add(el, kids);
+  if (tag === "select" && props && props.value !== undefined) el.value = props.value;
+  return el;
+}
+function add(el, kids) {
+  for (const kid of kids.flat(Infinity)) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
+}
+const p = (text, cls) => h("p", { class: cls }, text);
+const money = (n) => `$${n.toFixed(1)}M`;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
+const lap = (ms) => (ms > 1 ? `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(3).padStart(6, "0")}` : "");
+const kindName = (k) => KINDS[k] || k;
+const session = () => { const k = S.sessions[S.index]; return (k.includes("qualifying") ? "" : "the ") + kindName(k).toLowerCase(); };
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function button(text, action, cls, extra) {
+  return h("button", { type: "button", class: cls, disabled: ui.busy, onclick: action, ...extra }, text);
+}
+function field(id, title, props = {}, hint) {
+  const { start = "", tag = "input", kids = [], ...rest } = props;
+  const value = ui.draft[id] ?? start;
+  const el = h(tag, { id, ...rest, value: tag === "select" ? undefined : value,
+    oninput: (e) => { ui.draft[id] = e.target.value; } }, kids);
+  if (tag === "select") el.value = value;
+  return h("label", { for: id }, title, el, hint && h("span", { class: "soft" }, hint));
+}
+const read = (id, start = "") => ui.draft[id] ?? start;
+const options = (pairs) => pairs.map(([v, t]) => h("option", { value: v }, t));
+
+// ------------------------------------------------------------ talking to the app
+
+async function call(op, payload = {}) {
+  const reply = await fetch("/api/do", { method: "POST",
+    headers: { "X-Coop": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ op, payload }) });
+  const answer = await reply.json();
+  if (answer.error) throw new Error(answer.error);
+  return answer.data;
+}
+async function run(op, payload = {}, after) {
+  if (ui.busy) return;
+  ui.busy = true;
+  draw();
+  try {
+    const sent = C && C.at ? { ...payload, at: C.at } : payload;
+    const data = await call(op, sent);
+    if (after) after(data);
+  } catch (e) {
+    toast(e instanceof TypeError ? "F1 Co-op has closed. Open it again" : e.message, "error");
+  }
+  ui.busy = false;
+  draw();
+}
+async function follow() {
+  let known = -1;
+  for (;;) {
+    try {
+      const reply = await fetch(`/api/state?known=${known}`, { headers: { "X-Coop": TOKEN } });
+      const next = await reply.json();
+      if (next.error) { location.reload(); return; }
+      if (next.failed) { toast(next.failed, "error"); await new Promise((r) => setTimeout(r, 8000)); continue; }
+      const moved = !V || lost || !same({ ...V, revision: 0 }, { ...next, revision: 0 });
+      known = next.revision;
+      lost = false;
+      if (moved) take(next);
+    } catch {
+      if (!lost) { lost = true; draw(); }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+}
+function take(next) {
+  const before = S;
+  V = next; C = next.career; S = C && C.state;
+  if (before && S && (before.events !== S.events || before.id !== S.id)) { ui.log = null; ui.saves = null; }
+  if (!!before !== !!S) ui.page = "race";
+  for (const n of V.notices) if (!ui.seen.has(n.id)) { ui.seen.add(n.id); toast(n.text, n.kind); }
+  draw();
+}
+function toast(text, kind) {
+  const el = h("div", { class: "toast " + (kind === "error" ? "error" : "") }, text);
+  $("toasts").append(el);
+  setTimeout(() => el.remove(), kind === "error" ? 9000 : 6000);
+}
+
+// ------------------------------------------------------------ drawing
+
+function draw() {
+  const active = document.activeElement;
+  const keep = active && active.id && $("page").contains(active)
+    ? [active.id, active.selectionStart, active.selectionEnd] : null;
+  $("top").replaceChildren(...top_());
+  $("tabs").replaceChildren(...(S ? PAGES.map(([id, name]) => h("button", { type: "button",
+    "aria-current": ui.page === id ? "page" : null, onclick: () => { ui.page = id; draw(); scrollTo(0, 0); } }, name)) : []));
+  $("asks").replaceChildren(...asks());
+  const page = lost ? gone() : !V ? p("Opening") : !C ? home() : !S ? connecting() : pages[ui.page]();
+  $("page").replaceChildren(...[page].flat());
+  if (keep) {
+    const el = $(keep[0]);
+    if (el) {
+      el.focus({ preventScroll: true });
+      try { if (keep[1] !== null) el.setSelectionRange(keep[1], keep[2]); } catch { /* not a text field */ }
+    }
+  }
+}
+function gone() {
+  return h("div", { class: "stack" }, h("h1", {}, "F1 Co-op is closed"),
+    p("Your career is saved. Open F1 Co-op again to continue."));
+}
+function connecting() {
+  return h("div", { class: "stack" }, h("h1", {}, "Looking for your friend's PC"),
+    p(C.error || "This takes a few seconds."),
+    p("The career lives on the host's PC, so F1 Co-op has to be open there.", "soft"),
+    h("div", { class: "row" }, button("Close career", () => run("close"))));
+}
+function top_() {
+  if (!S) return [h("span", { class: "name" }, "F1 Co-op"),
+    h("div", { class: "links" }, V && button("Quit", quit, "plain"))];
+  const on = C.online[S.friend];
+  return [
+    h("div", {}, h("div", { class: "name" }, S.name),
+      h("div", { class: "soft" }, S.phase === "weekend" ? `${S.year}, round ${S.round} of ${S.rounds}` : S.phase === "winter" ? `After the ${S.year} season` : "Career complete")),
+    h("div", { class: "links" },
+      h("span", {}, h("i", { class: "dot " + (on && C.connected ? "on" : "") }),
+        !C.connected ? "Reconnecting" : `${S.players[S.friend]} is ${on ? "online" : "offline"}`),
+      S.phase === "weekend" && restartButton(),
+      button("Close career", () => run("close"), "plain"), button("Quit", quit, "plain")),
+  ];
+}
+function quit() {
+  confirmBox("Quit F1 Co-op?", "Everything is saved. While it's closed, results don't count" +
+    (C && C.role === "host" ? " and your friend can't open the career." : "."), "Quit",
+  async () => { try { await call("quit"); } catch { /* it is closing */ } lost = true; draw(); });
+}
+function restartButton() {
+  const mine = S.votes[S.me];
+  if (mine && mine[0] === "restart") return button("Cancel restart", () => run("cancel"));
+  return button("Restart race", () => run("restart", { how: "game" }), "stop",
+    { title: C.hotkey ? "Ctrl+Alt+R does the same while you drive" : null });
+}
+
+// ------------------------------------------------------------ requests that need both players
+
+const track = (id) => (S.circuits.find((c) => c.id === id) || {}).name || "an add-on circuit";
+function wish(vote) {
+  const what = session();
+  switch (vote[0]) {
+    case "restart": return vote[1] === "game" ? "restart F1 25 on both PCs" : `restart ${what} from the lobby`;
+    case "simulate": return `simulate ${what}`;
+    case "skip": return `leave out ${S.event}`;
+    case "substitute": return vote[1] === null ? `drive ${S.venue} after all` : `drive ${S.event} at ${track(vote[1])}`;
+    case "undo": return "take back the last result";
+    case "begin": return `start the ${S.year + 1} season`;
+  }
+  return "continue";
+}
+const payloadOf = (v) => (v[0] === "restart" ? { how: v[1] } : v[0] === "substitute" ? { track: v[1] } : {});
+function asks() {
+  if (!S || lost) return [];
+  const mine = S.votes[S.me], theirs = S.votes[S.friend], out = [];
+  if (theirs && !same(mine, theirs)) {
+    out.push(h("div", { class: "ask " + (theirs[0] === "restart" ? "red" : "") },
+      h("span", {}, `${S.players[S.friend]} wants to ${wish(theirs)}.`),
+      h("div", { class: "row" }, button("Yes", () => run(theirs[0], payloadOf(theirs))),
+        button("No", () => run("decline")))));
+  } else if (mine) {
+    out.push(h("div", { class: "ask" }, h("span", {}, `You asked to ${wish(mine)}. ${S.players[S.friend]} has to agree.`),
+      h("div", { class: "row" }, button("Cancel", () => run("cancel")))));
+  }
+  return out;
+}
+
+// ------------------------------------------------------------ home
+
+function home() {
+  const years = Array.from({ length: 11 }, (_, i) => [2016 + i, String(2016 + i)]);
+  return h("div", { class: "stack wide" },
+    V.careers.length > 0 && h("section", { class: "panel" }, h("h2", {}, "Your careers"),
+      h("ul", { class: "rows" }, V.careers.map((c) => h("li", {},
+        h("div", {}, h("h3", {}, c.name), p(c.role === "host" ? "Saved on this PC" : "Saved on your friend's PC, with a copy here", "soft")),
+        h("div", { class: "row" },
+          c.role === "guest" && c.copy && button("Host it here", () => confirmBox("Host this career from now on?",
+            "Use this when your friend's PC is gone. You continue from the copy on this PC and send them a new invite code. Their own version stops being the shared one.",
+            "Host it here", () => run("take_over", { id: c.id })), "plain"),
+          c.backups.length > 0 && button("Backups", () => backupBox(c), "plain"),
+          button("Remove", () => confirmBox("Remove this career from the list?", "Its save file stays on the disk.", "Remove", () => run("forget", { id: c.id })), "plain"),
+          button("Open", () => run("open", { id: c.id }), "main")))))),
+    h("div", { class: "two" },
+      h("section", { class: "panel stack" }, h("h2", {}, "Start a career"),
+        p("The career is saved on this PC. Your friend joins with a code.", "soft"),
+        field("n-name", "Career name", { start: "Our career", maxlength: 24 }),
+        field("n-host", "Your name", { start: V.name, maxlength: 24 }),
+        h("div", { class: "two" }, field("n-first", "First season", { tag: "select", start: "2016", kids: options(years) }),
+          field("n-last", "Last season", { tag: "select", start: "2026", kids: options(years) })),
+        field("n-contracts", "Contracts", { tag: "select", start: "real",
+          kids: options([["real", "Teams make offers, you negotiate"], ["free", "Pick any team every year"]]) }),
+        h("div", {}, button("Start career", () => run("new", { name: read("n-name", "Our career"), host: read("n-host", V.name),
+          first: +read("n-first", 2016), last: +read("n-last", 2026), contracts: read("n-contracts", "real") }), "main"))),
+      h("section", { class: "panel stack" }, h("h2", {}, "Join your friend"),
+        p("Your friend finds the code in their career, under Settings.", "soft"),
+        field("j-name", "Your name", { start: V.name, maxlength: 24 }),
+        field("j-code", "Invite code", { tag: "textarea", rows: 4, spellcheck: "false" }),
+        h("div", {}, button("Join career", () => run("join", { code: read("j-code"), name: read("j-name", V.name) }, () => { delete ui.draft["j-code"]; }), "main")))));
+}
+
+// ------------------------------------------------------------ dialogs
+
+function box(fill, wide) {
+  const d = h("dialog", { style: wide ? "width:min(760px,94vw)" : null });
+  const paint = () => d.replaceChildren(...[fill(d, paint)].flat());
+  paint();
+  d.addEventListener("close", () => d.remove());
+  document.body.append(d);
+  d.showModal();
+  return d;
+}
+function confirmBox(title, text, yes, action) {
+  box((d) => h("div", { class: "stack" }, h("h2", {}, title), p(text), h("div", { class: "row" },
+    h("button", { type: "button", class: "main", onclick: () => { d.close(); action(); } }, yes),
+    h("button", { type: "button", onclick: () => d.close() }, "Cancel"))));
+}
+function backupBox(c) {
+  box((d) => h("div", { class: "stack" }, h("h2", {}, "Continue from a backup"),
+    p("F1 Co-op makes one after every session. Continuing from one creates a new save and a new invite code; the current save stays on the disk."),
+    h("ul", { class: "rows" }, c.backups.map((b) => {
+      const m = /^(\d+)-(\d+)-r(\d+)/.exec(b);
+      return h("li", {}, h("span", {}, m ? `${m[2]}, round ${+m[3]}, after ${plural(+m[1], "session")}` : b),
+        h("button", { type: "button", onclick: () => { d.close(); run("restore_file", { id: c.id, file: b }); } }, "Continue from here"));
+    })), h("div", {}, h("button", { type: "button", onclick: () => d.close() }, "Close"))), true);
+}
+function typeBox() {
+  // Everyone in expected order first; the player moves them into the real order.
+  const race = ["race", "sprint"].includes(S.sessions[S.index]);
+  const order = S.grid.flatMap((t) => t.drivers).map((d) => ({ driver: d.id, name: d.name, number: d.number, status: "finished" }));
+  let fastest = "";
+  const move = (i, to) => { const [x] = order.splice(i, 1); order.splice(Math.max(0, Math.min(order.length, to)), 0, x); };
+  box((d, paint) => h("div", { class: "stack" }, h("h2", {}, `Type in the result of ${session()}`),
+    p("Put everyone in finishing order. Type a new position, or use the arrows.", "soft"),
+    h("ol", { class: "order" }, order.map((r, i) => h("li", { class: r.driver === "host" || r.driver === "guest" ? r.driver : "" },
+      h("span", { class: "num" }, i + 1), h("span", {}, r.name),
+      race ? h("select", { "aria-label": `${r.name}, status`, value: r.status, onchange: (e) => { r.status = e.target.value; } },
+        options(Object.entries(OUT))) : h("span"),
+      h("span", { class: "row", style: "gap:4px;flex-wrap:nowrap" },
+        h("input", { "aria-label": `${r.name}, position`, style: "width:56px;padding:4px 6px", inputmode: "numeric", value: String(i + 1),
+          onchange: (e) => { const to = parseInt(e.target.value, 10); if (to >= 1) move(i, to - 1); paint(); } }),
+        h("button", { type: "button", "aria-label": `Move ${r.name} up`, disabled: i === 0, onclick: () => { move(i, i - 1); paint(); } }, "▲"),
+        h("button", { type: "button", "aria-label": `Move ${r.name} down`, disabled: i === order.length - 1, onclick: () => { move(i, i + 1); paint(); } }, "▼"))))),
+    race && h("label", {}, "Fastest lap", h("select", { value: fastest, onchange: (e) => { fastest = e.target.value; } },
+      options([["", "Not known"], ...order.map((r) => [r.driver, r.name])]))),
+    h("div", { class: "row" }, h("button", { type: "button", class: "main", onclick: () => {
+      d.close();
+      run("typed_result", { rows: order.map((r) => ({ driver: r.driver, status: r.status, fastest: r.driver === fastest })) });
+    } }, "Send result"), h("button", { type: "button", onclick: () => d.close() }, "Cancel"))), true);
+}
+
+// ------------------------------------------------------------ race weekend
+
+const pages = { race, car, contracts, standings, season, settings };
+const names = () => Object.fromEntries(S.grid.flatMap((t) => t.drivers).map((d) => [d.id, d.name]));
+
+function race() {
+  return h("div", { class: "race" },
+    h("div", { class: "stack wide" }, board(), C.error && !C.connected && p(C.error),
+      S.phase === "winter" ? winter() : S.phase === "finished" ? theEnd() :
+        [C.role === "host" && !C.online[S.friend] && invite(), S.choose_seats && seats(), circuit(), checks(), results()], latest()),
+    h("aside", { class: "stack wide" }, h("section", { class: "stack" }, h("h2", {}, "Drivers"), S.drivers.length ? driverTable(true) : p("No results yet this season.", "soft")),
+      S.news.length > 0 && h("section", { class: "stack" }, h("h2", {}, "News"), S.news.slice(0, 5).map((n) => p(n.text, "soft")))));
+}
+function board() {
+  const slot = (left, side) => h("div", { class: "slot" }, left, side);
+  if (S.phase !== "weekend") {
+    const y = S.years[S.years.length - 1];
+    return h("div", { class: "board" },
+      slot(h("div", { class: "big" }, y.champion.length ? y.champion.join(" and ") : "No champion"), h("div", { class: "side mid" }, `${y.year} champion`)),
+      ["host", "guest"].map((w) => slot(h("div", { class: "mid " + w }, S.players[w]),
+        h("div", { class: "side" }, h("div", { class: "mid" }, y.players[w].place ? `P${y.players[w].place}` : ""), h("div", { class: "dim" }, `${y.players[w].points} points for ${y.players[w].team}`)))));
+  }
+  return h("div", { class: "board" },
+    slot(h("div", { class: "big" }, S.event), h("div", { class: "side" }, h("div", { class: "mid" }, kindName(S.sessions[S.index])),
+      h("div", { class: "dim" }, S.substitute === null ? S.venue : track(S.substitute)))),
+    ["host", "guest"].map((w) => slot(h("div", { class: "mid " + w }, `${S.players[w]} ${S.seats[w].number}`),
+      h("div", { class: "side" }, h("div", { class: "mid" }, S.seats[w].team_name), h("div", { class: "dim" }, `Team goal P${S.seats[w].goal}`)))));
+}
+function seats() {
+  return h("section", { class: "panel stack" }, h("h2", {}, "Choose your seat"),
+    p("Take the same team or race each other. You replace the driver you pick. This closes after the first session.", "soft"),
+    h("div", { class: "scroll" }, h("table", {}, h("tbody", {}, S.grid.map((t) => h("tr", {},
+      h("td", {}, h("strong", {}, t.name), h("div", { class: "soft" }, t.gap ? `${t.gap.toFixed(2)}% off the fastest car` : "Fastest car")),
+      t.drivers.map((d) => h("td", {}, d.me ? h("strong", { class: S.me }, `${d.name} (you)`) : d.friend ? h("strong", { class: S.friend }, d.name)
+        : button(d.name, () => run("seat", { team: t.id, slot: d.slot }))))))))));
+}
+function circuit() {
+  if (S.track !== null && !S.layout_note) return null;
+  if (S.track !== null) return p(`F1 25 has today's ${S.venue}. The ${S.year} layout was a little different.`, "soft");
+  if (S.index > 0) return null;
+  if (S.substitute !== null) return h("div", { class: "row" }, p(`${S.event} is at ${track(S.substitute)} this time.`),
+    button("Change", () => run("substitute", { track: null }), "plain"));
+  const pick = read("c-track", String(S.stand_in));
+  return h("section", { class: "panel stack" }, h("h2", {}, `F1 25 doesn't have ${S.venue}`),
+    p("Agree on another circuit, simulate the weekend or leave it out."),
+    h("div", { class: "row" }, h("div", { style: "min-width:220px" }, field("c-track", "Drive at", { tag: "select", start: String(S.stand_in),
+      kids: options(S.circuits.map((c) => [String(c.id), c.name])) })),
+    h("div", { style: "align-self:end" }, button("Use this circuit", () => run("substitute", { track: +pick2() }), "main"))),
+    S.addon_circuit && h("div", { class: "row" }, p(`Or drive the real one: the Swofty add-on "${S.addon_circuit[1]}", installed on both PCs.`, "soft"),
+      button("We have that add-on", () => run("substitute", { track: -1 }), "plain")));
+  function pick2() { return read("c-track", pick); }
+}
+function checks() {
+  const pc = V.pc, friend = C.status[S.friend] || {}, on = C.online[S.friend], name = S.players[S.friend];
+  const item = (ok, text, note, action) => h("li", {}, h("span", { class: "mark " + (ok ? "ok" : "bad"), "aria-label": ok ? "Ready" : "Not ready" }, ok ? "✓" : "!"),
+    h("div", {}, text, note && h("div", { class: "soft" }, note)), action || h("span"));
+  const list = [];
+  list.push(item(on, on ? `${name} is connected` : `${name} isn't connected`, on ? null : "They open F1 Co-op on their PC. It connects by itself."));
+  if (!S.pack.stock) {
+    list.push(item(S.pack.ready, S.pack.ready ? `The ${S.year} cars are installed here` : `The ${S.year} cars aren't installed here`,
+      S.pack.ready ? null : `Get "${S.pack.base.name}" and "${S.pack.looks.name}" in Swofty Launcher.`));
+    if (on) list.push(item(friend.pack, friend.pack ? `${name} has the ${S.year} cars` : `${name} doesn't have the ${S.year} cars yet`));
+  }
+  const heard = C.heard, ready = heard || (pc.telemetry && !C.listener_error);
+  list.push(item(ready, heard ? "Receiving data from the game" : ready ? "Telemetry is on" : "Telemetry is off",
+    C.listener_error || (ready ? null : "Without it you have to type in results. Close F1 25 first, then turn it on here."),
+    !ready && !C.listener_error && pc.telemetry_known && button("Turn on telemetry", () => run("telemetry_on"))));
+  const up = S.upgrades;
+  if (up.wanted && Object.values(up.weights).some((kg) => kg > 0)) list.push(item(up.installed === up.wanted,
+    up.installed === up.wanted ? "This round's upgrades are on the cars" : "This round's upgrades aren't on the cars yet",
+    "Optional, and both of you need them. See Car upgrades.", button("Open", () => { ui.page = "car"; draw(); }, "plain")));
+  list.push(item(pc.running, pc.running ? "F1 25 is running" : "F1 25 isn't running",
+    on && friend.running ? `${name} has it running` : null, !pc.running && button(S.pack.stock ? "Start F1 25" : "Open Swofty Launcher", () => run("start_game"))));
+  return h("section", { class: "stack" }, h("h2", {}, "Before you start"), h("ul", { class: "checks" }, list), setup());
+}
+function setup() {
+  const left = S.sessions.slice(S.index).map(kindName).join(", then ").toLowerCase();
+  const steps = S.pack.stock ? [
+    `One of you opens a private multiplayer lobby in F1 25 with the ${S.year} cars and invites the other.`,
+    "Fill the other seats with AI drivers and use realistic car performance, not equal.",
+  ] : [
+    `In Swofty Launcher, both turn on "${S.pack.base.name}" and its real liveries.`,
+    "Meet in a race room in the launcher. Rooms need Supporter access from one of you.",
+  ];
+  steps.push(`Circuit: ${S.substitute === null ? S.venue : track(S.substitute)}. Sessions: ${left}.`,
+    `${S.players.host} drives the ${S.seats.host.team_name} of ${S.seats.host.instead_of}; ${S.players.guest} the ${S.seats.guest.team_name} of ${S.seats.guest.instead_of}.`,
+    "Drive to the flag and wait for the results screen. The result comes in here on its own.");
+  return h("details", { open: S.events === 0 }, h("summary", {}, "How to set up the session in the game"),
+    h("ol", { style: "list-style:decimal;padding-left:22px", class: "stack" }, steps.map((s) => h("li", {}, s))));
+}
+function rowsTable(rows, against) {
+  const who = names(), other_ = against && Object.fromEntries(against.map((r) => [r.driver, r]));
+  return h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Pos"), h("th", {}, "Driver"),
+    against && h("th", {}, S.players[S.friend]), h("th", {}, "Result"), h("th", { class: "r" }, "Best lap"))), h("tbody", {}, rows.map((r) => {
+    const o = other_ && other_[r.driver], differs = o && (o.position !== r.position || o.status !== r.status || o.laps !== r.laps || o.penalty_s !== r.penalty_s);
+    return h("tr", { class: (r.driver === "host" || r.driver === "guest" ? r.driver : "") + (differs ? " differs" : "") },
+      h("td", { class: "pos" }, r.position), h("td", {}, who[r.driver] || r.driver), against && h("td", {}, o ? `P${o.position}` : ""),
+      h("td", {}, OUT[r.status] + (r.penalty_s ? `, +${r.penalty_s}s` : "")), h("td", { class: "r" }, lap(r.best_ms)));
+  }))));
+}
+function results() {
+  const mine = S.reports[S.me], theirs = S.reports[S.friend], name = S.players[S.friend], what = session();
+  const useTheirs = theirs && button(`Use ${name}'s result`, () => run("accept", { uid: theirs.uid }), "main");
+  const body = [];
+  for (const g of C.held) body.push(h("div", { class: "panel stack" }, h("h3", {}, `Your PC recorded a ${g.kind.replace("_", " ")}`),
+    g.problem ? p(`It doesn't fit this session: ${g.problem}.`) : [p("Check this before it counts:"), h("ul", {}, g.notes.map((n) => h("li", {}, n))), rowsTable(g.rows)],
+    h("div", { class: "row" }, !g.problem && button("Count this result", () => run("send_result", { uid: g.uid }), "main"),
+      button("Ignore it", () => run("drop_result", { uid: g.uid })))));
+  if (mine && theirs) body.push(p(`Your PCs recorded different results for ${what}. The differences are marked. Agree on one: either of you can use the other's.`),
+    rowsTable(mine.rows, theirs.rows), h("div", { class: "row" }, useTheirs));
+  else if (theirs) body.push(p(`${name} sent ${theirs.source === "typed" ? "a typed result" : "the result from the game"}. If yours arrives and matches, it counts by itself.`),
+    theirs.notes.map((n) => p(n, "soft")), rowsTable(theirs.rows), h("div", { class: "row" }, useTheirs));
+  else if (mine) body.push(p(`Your result is in. It counts once ${name}'s PC reports the same, or ${name} accepts yours.`), rowsTable(mine.rows));
+  else if (!C.held.length) body.push(p(`Finish ${what} in the game and it counts by itself.`));
+  body.push(h("div", { class: "row" }, button("Type in the result", typeBox),
+    button(`Simulate ${what}`, () => run("simulate")), S.index === 0 && button("Leave out this weekend", () => run("skip")),
+    button("Restart from the lobby", () => run("restart", { how: "lobby" }))));
+  return h("section", { class: "stack" }, h("h2", {}, "Result"), body);
+}
+function latest() {
+  if (!S.latest) return null;
+  const l = S.latest, how = { simulated: "simulated", typed: "typed in", game: "from the game", skipped: "left out" }[l.source];
+  return h("div", { class: "row" }, p(`Last counted: ${l.year} round ${l.round}, ${kindName(l.session).toLowerCase()}, ${l.session.includes("qualifying") ? l.winner + " fastest" : "won by " + l.winner} (${how}).`, "soft"),
+    S.can_undo && button("Take it back", () => run("undo"), "plain"));
+}
+function winter() {
+  const m = S.market;
+  return h("section", { class: "panel stack" }, h("h2", {}, `On to ${S.year + 1}`),
+    ["host", "guest"].map((w) => p(m.signed[w] ? `${S.players[w]} drives for ${m.signed[w].name}.` : m.ready[w] ? `${S.players[w]}'s contract continues.` : `${S.players[w]} still needs a contract.`)),
+    h("div", { class: "row" }, !m.ready[S.me] && button("Open contracts", () => { ui.page = "contracts"; draw(); }, "main"),
+      m.ready.host && m.ready.guest && button(`Start ${S.year + 1}`, () => run("begin"), "main")));
+}
+function theEnd() {
+  return h("section", { class: "panel stack" }, h("h2", {}, "That was the whole career"), p("Every season is on the Season page. Close this career to start another."));
+}
+
+// ------------------------------------------------------------ car upgrades
+
+function car() {
+  const mates = S.seats.host.team === S.seats.guest.team, widest = Math.max(...S.grid.map((t) => t.gap), 0.01);
+  return h("div", { class: "stack wide" }, h("div", { class: "two" },
+    h("div", { class: "stack wide" }, garage(S.me, true, mates), !mates && garage(S.friend, false)),
+    h("section", { class: "stack" }, h("h2", {}, "Every car this round"), p("Gap to the fastest car per lap: how the real season went, plus your own upgrades.", "soft"),
+      h("table", {}, h("tbody", {}, S.grid.map((t) => {
+        const who = ["host", "guest"].filter((w) => S.seats[w].team === t.id);
+        return h("tr", {}, h("td", { style: "width:44%" }, h("strong", { class: who.length === 1 ? who[0] : "" }, t.name), h("div", { class: "soft" }, t.chassis)),
+          h("td", { style: "width:36%" }, h("div", { class: "meter" }, h("i", { class: who.length === 2 ? "both" : who[0] || "", style: `width:${Math.max(1, 100 * t.gap / widest)}%` }))),
+          h("td", { class: "r" }, t.gap ? `+${t.gap.toFixed(2)}%` : "Fastest"));
+      }))))), onCars());
+}
+function garage(who, mine, shared) {
+  const g = S.garage[who];
+  const open = mine && S.phase === "weekend";
+  return h("section", { class: "panel stack" }, h("div", { class: "row", style: "justify-content:space-between" }, h("h2", { class: who }, S.seats[who].team_name),
+    h("strong", { class: "num" }, `${g.points} resource points`)),
+  shared && p(`You share these with ${S.players[S.friend]}.`, "soft"),
+  p(`Your work is worth ${g.gain.toFixed(2)}% per lap${g.carry ? `, ${g.carry.toFixed(2)}% of it from last year` : ""}.`, "soft"),
+  h("ul", { class: "rows" }, g.parts.map((x) => {
+    const coming = g.queue.filter((q) => q.dept === x.id), full = x.cost === null, late = S.round + x.rounds > S.rounds;
+    return h("li", {}, h("div", { class: "stack", style: "gap:5px" }, h("h3", {}, x.name),
+      h("div", { class: "pips", role: "img", "aria-label": `Level ${x.level} of ${x.max}${coming.length ? `, ${coming.length} being built` : ""}` },
+        Array.from({ length: x.max }, (_, i) => h("i", { class: i < x.level ? "on" : i < x.level + coming.length ? "coming" : "" }))),
+      h("span", { class: "soft" }, coming.length ? `Arrives in round ${coming.map((q) => q.due).join(", ")}` : x.gain ? `${x.gain.toFixed(2)}% a lap per level` : "Fewer breakdowns when you simulate")),
+    mine && button(full ? "Complete" : late ? "Too late this year" : `Build for ${x.cost}`, () => run("upgrade", { dept: x.id }), "",
+      { disabled: ui.busy || !open || full || late || g.points < x.cost || g.queue.length >= 3 }));
+  })), p("Orders take one to three rounds. About one in eight fails and returns half its points.", "soft"));
+}
+function onCars() {
+  const up = S.upgrades;
+  if (!up.wanted) return h("section", { class: "stack" }, h("h2", {}, "Upgrades on the real cars"),
+    p(`For ${S.year}, your upgrades count in simulated sessions, team goals and offers. Putting them on the ${S.year} cars in the game isn't possible yet.`));
+  const done = up.installed === up.wanted;
+  return h("section", { class: "stack" }, h("h2", {}, "Upgrades on the real cars"),
+    p("F1 Co-op can turn all development into small weight differences on the game's own cars. The lap time per kilogram is an estimate."),
+    p("This runs F1 25 through Swofty Launcher, which starts the game without EA's anti-cheat. EA's terms don't cover that. Both of you do this each round, before you meet."),
+    h("details", {}, h("summary", {}, "Weights this round"), h("table", {}, h("tbody", {}, S.grid.map((t) => h("tr", {}, h("td", {}, t.name),
+      h("td", { class: "r" }, up.weights[t.id] ? `+${up.weights[t.id]} kg` : "Game's own weight")))))),
+    h("div", { class: "row" }, button(done ? "Put them on again" : "Put upgrades on the cars", () => run("upgrades_on"), done ? "" : "main", { disabled: ui.busy || !V.pc.swofty || S.phase !== "weekend" }),
+      p(!V.pc.swofty ? "Swofty Launcher isn't installed here." : done ? "Installed for this round. Start the game from Swofty Launcher." : "Close F1 25 first.", "soft")));
+}
+
+// ------------------------------------------------------------ contracts
+
+function contracts() {
+  const m = S.market;
+  const card = (w) => { const d = S.driver[w], r = d.record; return h("section", { class: "panel stack" }, h("h2", { class: w }, S.players[w]),
+    p(`${S.seats[w].team_name} until ${d.deal.until}, ${money(d.deal.salary)} a year`),
+    h("div", {}, `Reputation ${Math.round(d.acclaim)} of 100`, h("div", { class: "meter" }, h("i", { class: w, style: `width:${d.acclaim}%` }))),
+    p(`${money(d.money)} earned${r ? `. ${plural(r.wins, "win")}, ${plural(r.podiums, "podium")}, ${plural(r.titles, "title")} from ${plural(r.starts, "start")}` : ""}`, "soft"),
+    m && m.signed[w] && p(`Signed for ${m.year}: ${m.signed[w].name} until ${m.signed[w].until}, ${money(m.signed[w].salary)} a year`)); };
+  const out = [h("div", { class: "two" }, card(S.me), card(S.friend))];
+  if (!m) out.push(p(S.phase === "finished" ? "The career is over." : `${S.year} is the last season of this career.`));
+  else if (!m.open) out.push(p(`Talks for ${m.year} open at round ${m.opens}. Beat your team goal until then: it raises your reputation, and better teams will call.`));
+  else if (!m.signed[S.me]) out.push(offers(m));
+  return h("div", { class: "stack wide" }, out);
+}
+function offers(m) {
+  const free = S.options.contracts === "free";
+  return h("section", { class: "stack" }, h("h2", {}, `Your offers for ${m.year}`),
+    m.keep && p(`Your contract with ${m.keep.name} runs until ${m.keep.until}. Do nothing to stay.`),
+    !m.choices.length && p("No offers right now. More teams call after the last race."),
+    h("ul", { class: "rows" }, m.choices.map((c) => {
+      const seat = "o-seat-" + c.team, years = "o-years-" + c.team, ask = "o-ask-" + c.team, first = c.seats[0];
+      return h("li", {}, h("div", { style: "flex:1 1 230px" }, h("h3", {}, c.name), p(`${m.year} car: ${c.rank === 1 ? "fastest" : `number ${c.rank}`} on the grid`, "soft"),
+        p(`${money(c.salary)} a year${c.agreed && !free ? ", agreed" : ""}${c.buyout ? `. Leaving early costs ${money(c.buyout)}` : ""}`)),
+      !first ? p("No free seat", "soft") : h("div", { class: "row", style: "align-items:end" },
+        h("div", { style: "width:190px" }, field(seat, "Take the seat of", { tag: "select", start: String(first.slot), kids: options(c.seats.map((s) => [String(s.slot), s.driver])) })),
+        h("div", { style: "width:105px" }, field(years, "For", { tag: "select", start: "1", kids: options([["1", "1 year"], ["2", "2 years"], ["3", "3 years"]]) })),
+        button("Sign", () => confirmBox(`Sign with ${c.name}?`, `${plural(+read(years, 1), "year")} at ${money(c.salary)} a year. You can't take this back.`, "Sign",
+          () => run("sign", { team: c.team, slot: +read(seat, first.slot), years: +read(years, 1) })), "main"),
+        !free && !c.agreed && c.patience > 0 && [h("div", { style: "width:110px" }, field(ask, "Ask for ($M)", { type: "number", step: "0.1", min: "0", start: (c.salary * 1.1).toFixed(1) })),
+          button("Negotiate", () => run("negotiate", { team: c.team, salary: +read(ask, (c.salary * 1.1).toFixed(1)) }, () => { delete ui.draft[ask]; })),
+          h("span", { class: "soft" }, `${plural(c.patience, "try", "tries")} left`)]));
+    })));
+}
+
+// ------------------------------------------------------------ standings, season, settings
+
+function driverTable(short) {
+  return h("table", {}, !short && h("thead", {}, h("tr", {}, h("th", {}, "Pos"), h("th", {}, "Driver"), h("th", {}, "Team"), h("th", { class: "r" }, "Wins"), h("th", { class: "r" }, "Points"))),
+    h("tbody", {}, S.drivers.map((d) => h("tr", { class: d.id === "host" || d.id === "guest" ? d.id : "" }, h("td", { class: "pos" }, d.level ? "1=" : d.place), h("td", {}, d.name),
+      !short && [h("td", {}, (S.grid.find((t) => t.id === d.team) || {}).name || ""), h("td", { class: "r" }, d.wins)], h("td", { class: "r" }, d.points)))));
+}
+function standings() {
+  if (!S.drivers.length) return p("The table fills up after the first session that gives points.");
+  const [q, r] = [S.duel.qualifying, S.duel.race];
+  return h("div", { class: "stack wide" }, h("div", { class: "two" }, h("section", { class: "stack" }, h("h2", {}, "Drivers"), driverTable(false)),
+    h("div", { class: "stack wide" }, h("section", { class: "stack" }, h("h2", {}, "Teams"), h("table", {}, h("tbody", {}, S.teams.map((t) => {
+      const who = ["host", "guest"].filter((w) => S.seats[w].team === t.id);
+      return h("tr", { class: who.length === 1 ? who[0] : "" }, h("td", { class: "pos" }, t.level ? "1=" : t.place), h("td", {}, t.name), h("td", { class: "r" }, t.points));
+    })))), h("section", { class: "stack" }, h("h2", {}, "Between the two of you"), h("table", {}, h("thead", {}, h("tr", {}, h("th"), h("th", { class: "r host" }, S.players.host), h("th", { class: "r guest" }, S.players.guest))),
+      h("tbody", {}, [["Ahead in qualifying", q], ["Ahead in the race", r]].map(([t, x]) => h("tr", {}, h("td", {}, t), h("td", { class: "r" }, x[0]), h("td", { class: "r" }, x[1])))))))));
+}
+function season() {
+  return h("div", { class: "two" }, h("section", { class: "stack" }, h("h2", {}, `${S.year} calendar`), h("table", {}, h("tbody", {}, S.calendar.map((r) =>
+    h("tr", { "aria-current": r.round === S.round && S.phase === "weekend" ? "true" : null }, h("td", { class: "pos" }, r.round), h("td", {}, h("strong", {}, r.event), h("span", { class: "soft" }, ` ${r.venue}`)),
+      h("td", { class: "soft" }, [r.sprint && "Sprint", r.missing && "Not in F1 25"].filter(Boolean).join(", ")),
+      h("td", { class: "r" }, S.phase !== "weekend" || r.round < S.round ? "Done" : r.round === S.round ? "Now" : "")))))),
+  h("div", { class: "stack wide" },
+    S.years.length > 0 && h("section", { class: "stack" }, h("h2", {}, "Past seasons"), h("ul", { class: "rows" }, S.years.slice().reverse().map((y) => h("li", {}, h("div", {},
+      h("h3", {}, `${y.year}: ${y.champion.join(" and ") || "no champion"}`), p(`Teams: ${y.constructor.join(" and ") || "none"}`, "soft"),
+      ["host", "guest"].map((w) => p(`${S.players[w]}: ${y.players[w].place ? "P" + y.players[w].place + ", " : ""}${y.players[w].points} points, ${y.players[w].team}`, w))))))),
+    h("section", { class: "stack" }, h("h2", {}, "Every session"), ui.log ? log() : h("div", {}, button("Show results", () => run("history", {}, (d) => { ui.log = d; })))),
+    h("section", { class: "stack" }, h("h2", {}, "News"), S.news.length ? S.news.map((n) => p(`${n.year} round ${n.round}: ${n.text}`, "soft")) : p("Nothing yet.", "soft"))));
+}
+function log() {
+  if (!ui.log.length) return p("No sessions have counted yet.", "soft");
+  return ui.log.slice(0, 80).map((e) => h("details", {}, h("summary", {}, `${e.context.year} ${e.event}, ${e.source === "skipped" ? "left out" : kindName(e.context.session).toLowerCase()}`),
+    e.source !== "skipped" && p({ simulated: "Simulated", typed: "Typed in", game: "From the game" }[e.source] + (e.notes.length ? ". " + e.notes.join(". ") : ""), "soft"),
+    e.rows.length > 0 && h("table", {}, h("tbody", {}, e.rows.map((r) => h("tr", { class: r.driver in e.names ? r.driver : "" }, h("td", { class: "pos" }, r.position), h("td", {}, e.names[r.driver] || r.driver),
+      h("td", {}, r.status === "finished" ? "" : OUT[r.status]), h("td", { class: "r" }, lap(r.best_ms)), h("td", { class: "r" }, r.points || "")))))));
+}
+function invite() {
+  return h("section", { class: "panel stack" }, h("h2", {}, "Invite your friend"),
+    p("Send them this code privately. Anyone who has it can join your career."),
+    h("div", { class: "code" }, C.invite), h("div", { class: "row" }, button("Copy code", () => navigator.clipboard.writeText(C.invite).then(() => toast("Code copied"), () => toast("Select the code and press Ctrl+C", "error")), "main")),
+    V.pc.vpn ? p("Tailscale is on, so your friend can reach you once they're on your Tailscale network. Share this PC with them from Tailscale's admin page.", "soft")
+      : p("Not in the same house? Install Tailscale (free) on both PCs and share this PC with your friend, then copy the code again.", "soft"),
+    !C.public && h("div", { class: "row" }, p("Or, without Tailscale, let your router open a door for F1 Co-op.", "soft"), button("Try my router", () => run("open_port"), "plain")));
+}
+function settings() {
+  const s = V.settings, pc = V.pc;
+  const launch = (key, title, start, hint) => field("s-" + key, title, { start: start || "" }, hint);
+  return h("div", { class: "two" }, h("div", { class: "stack wide" },
+    h("section", { class: "panel stack" }, h("h2", {}, "Restart"), p(`The Restart race button${C.hotkey ? ", or Ctrl+Alt+R while you drive," : ""} asks your friend. When they agree, both PCs close F1 25 and start it again. The unfinished race doesn't count.`),
+      p("Don't save in the middle of a session: the game would continue from that point.", "soft"),
+      h("label", { class: "tick" }, h("input", { type: "checkbox", id: "s-auto", checked: s.auto_restart, onchange: (e) => run("settings", { auto_restart: e.target.checked }) }),
+        h("span", {}, "Say yes to restarts automatically", h("span", { class: "soft", style: "display:block" }, "Your friend's button then restarts your game right away."))),
+      !C.hotkey && p("Another program uses Ctrl+Alt+R, so only the button works.", "soft")),
+    h("section", { class: "panel stack" }, h("h2", {}, "Results from the game"),
+      p(pc.telemetry ? "Telemetry is on. F1 Co-op reads results from the game." : pc.telemetry_known ? "Telemetry is off, so F1 Co-op can't read results." : "F1 25's settings weren't found on this PC. Start the game once."),
+      C.listener_error && p(C.listener_error),
+      h("div", { class: "row" }, !pc.telemetry && pc.telemetry_known && button("Turn on telemetry", () => run("telemetry_on"), "main"),
+        pc.telemetry_changed && button("Restore the game's own setting", () => run("telemetry_restore")))),
+    h("section", { class: "panel stack" }, h("h2", {}, "This PC"), field("s-name", "Your name", { start: S.players[S.me], maxlength: 24 }),
+      launch("launch", "Start F1 25 with", s.launch, 'Write "steam", or the full path of the game\'s .exe.'),
+      launch("launch_mods", "Start 2016 to 2024 with", s.launch_mods, "Leave empty for Swofty Launcher."),
+      h("div", {}, button("Save changes", async () => {
+        const name = read("s-name", S.players[S.me]);
+        if (name !== S.players[S.me]) await run("rename", { name });
+        await run("settings", { name, launch: read("s-launch", s.launch).trim() || "steam", launch_mods: read("s-launch_mods", s.launch_mods || "").trim() || null },
+          () => { for (const k of ["s-name", "s-launch", "s-launch_mods"]) delete ui.draft[k]; toast("Changes saved"); });
+      }, "main")))),
+  h("div", { class: "stack wide" }, C.role === "host" && invite(),
+    h("section", { class: "panel stack" }, h("h2", {}, "Saves"), p("Every change saves itself, and after every session F1 Co-op makes a backup" + (C.role === "guest" ? " and a full copy on this PC." : " and a full copy on your friend's PC.")),
+      C.role === "host" && (ui.saves ? h("ul", { class: "rows" }, ui.saves.slice(1, 31).map((v) => h("li", {}, h("span", {}, `${v.year} round ${v.round}, ${ACTS[v.action] || v.action}`, h("span", { class: "soft", style: "display:block" }, new Date(v.at.replace(" ", "T") + "Z").toLocaleString("en-GB"))),
+        button("Go back to this", () => confirmBox("Go back to this save?", "Everything after it is taken back for both of you. You can still return to the newest save from this list.", "Go back", () => run("restore", { version: v.version }, () => { ui.saves = null; }))))))
+        : h("div", {}, button("Show saves", () => run("versions", {}, (d) => { ui.saves = d; }))))),
+    p(`F1 Co-op ${V.version}. Free software under the AGPL; the source is in the folder you got it in.`, "soft")));
+}
+const ACTS = { create: "career started", report: "result sent", accept: "result accepted", simulate: "simulated session", skip: "weekend left out", seat: "seat chosen", upgrade: "upgrade ordered",
+  negotiate: "contract talks", sign: "contract signed", begin: "season started", rename: "name changed", restart: "restart", substitute: "circuit changed", undo: "result taken back",
+  cancel: "request cancelled", decline: "request declined", restore: "older save restored" };
+
+draw();
+follow();
