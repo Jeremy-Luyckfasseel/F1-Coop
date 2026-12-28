@@ -30,6 +30,9 @@ class Pair(Folder):
         slow = mock.patch.object(app_module.time, "sleep", lambda s, wait=app_module.time.sleep: wait(min(s, 0.05)))
         slow.start()
         self.addCleanup(slow.stop)
+        often = mock.patch.object(app_module, "COPY_EVERY", 0)
+        often.start()
+        self.addCleanup(often.stop)
         self.host, self.guest = self.app("host"), self.app("guest")
         self.host.do("new", dict(host="Ann", first=2025))
         self.code = until(lambda: self.view(self.host)["invite"])
@@ -211,6 +214,162 @@ class Pair(Folder):
         self.race(self.guest)
         until(lambda: self.state(self.host)["reports"].get("guest"))
 
+    def test_a_late_copy_of_a_counted_race_waits_for_a_click(self):
+        self.both("simulate")
+        self.same(lambda s: s["index"] == 1)
+        self.race(self.host, track=0, uid=71)
+        late = packets(self.state(self.guest), "guest", uid=72)
+        until(lambda: self.state(self.guest)["reports"].get("host"))
+        self.guest.do("accept", dict(uid=self.state(self.guest)["reports"]["host"]["uid"]))
+        self.same(lambda s: s["round"] == 2)
+        for recent in (True, False):  # also when it takes minutes to arrive
+            with self.subTest(recent=recent):
+                if not recent:
+                    self.guest.link.counted = (-1e9, "race")
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+                    for data in late:
+                        out.sendto(data[:7] + (72 + recent).to_bytes(8, "little") + data[15:], ("127.0.0.1", self.guest.link.listener.port))
+                held = until(lambda: list(self.guest.link.held.values()))
+                self.assertTrue(held[0]["why"])
+                self.guest.do("drop_result", dict(uid=held[0]["game"]["uid"]))
+
+    def test_a_result_from_before_a_restart_waits_for_a_click(self):
+        link = self.guest.link
+        s = json.loads(json.dumps(self.state(self.guest)))
+        self.race(self.guest, ai=("host",))
+        item = dict(until(lambda: list(link.held.values()))[0], why="")
+        self.assertEqual(link._judge(s, item)[0]["notes"][0][:11], "Your friend")
+        s["restarts"] += 1
+        self.assertIn("restarted", link._judge(s, item)[0]["notes"][0])
+        self.assertIn("before F1 Co-op reached", link._judge(s, item | dict(at=None))[0]["notes"][0])
+
+    def test_a_result_waits_while_the_versions_differ(self):
+        dispatch = self.host.link.server.dispatch
+
+        def refuse(who, msg):
+            if msg["op"] == "report":
+                msg = msg | dict(version="0.9")
+            return dispatch(who, msg)
+
+        self.host.link.server.dispatch = refuse
+        self.race(self.guest)
+        until(lambda: any("same F1 Co-op version" in t for t in self.said(self.guest)))
+        self.assertTrue(self.guest.link.held)
+        self.host.link.server.dispatch = dispatch
+        until(lambda: self.state(self.host)["reports"].get("guest"))
+
+    def test_a_new_telemetry_port_works_right_away(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as spare:
+            spare.bind(("127.0.0.1", 0))
+            port = spare.getsockname()[1]
+        self.guest.do("settings", dict(telemetry_port=port))
+        until(lambda: self.guest.link.listener.port == port)
+        self.race(self.guest)
+        until(lambda: self.state(self.host)["reports"].get("guest"))
+
+    def test_an_unreadable_telemetry_format_is_not_on(self):
+        for form, on in (("2024", False), ("2026", True)):
+            now = dict(line="", on=True, port=0, format=form, local=True, locked=False)
+            with mock.patch.object(pc, "telemetry", lambda: now):
+                self.assertEqual(self.guest.view()["pc"]["telemetry"], on)
+
+    def test_the_friends_copy_has_every_click(self):
+        self.guest.do("seat", dict(team="ferrari", slot=0))
+        self.same(lambda s: s["seats"]["guest"] == ["ferrari", 0])
+        from coop.store import Store
+
+        copy = self.folder / "guest/copies" / f"{self.guest.link.item['id']}.sqlite"
+        until(lambda: copy.is_file() and Store(copy).read()["state"]["seats"]["guest"] == ["ferrari", 0])
+
+    def test_a_failed_backup_is_told_to_both(self):
+        store = type(self.host.link.server.store)
+        with mock.patch.object(store, "autobackup", side_effect=OSError(28, "No space left")):
+            self.both("simulate")
+            for app in (self.host, self.guest):
+                until(lambda: any("couldn't write a backup" in t for t in self.said(app)))
+
+    def test_both_pcs_know_each_others_game_and_upgrades(self):
+        from coop import packs
+
+        with mock.patch.object(packs, "installed", lambda *_: {"f1coop.upgrades": "1.2025.1+x"}), mock.patch.object(pc, "game_build", lambda: ["steam", 7]):
+            until(lambda: all(self.view(app)["status"].get(app.link.me, {}).get("build") == ["steam", 7] for app in (self.host, self.guest)))
+            self.assertEqual(self.view(self.host)["status"]["guest"]["upgrades"], "1.2025.1+x")
+            self.host.settings["upgrades_build"] = ["steam", 6]
+            self.assertTrue(self.view(self.host)["rebuilt"])
+
+    def test_old_seasons_with_the_games_own_cars(self):
+        self.host.do("close", {})
+        self.host.do("new", dict(host="Ann", first=2017))
+        until(lambda: self.state(self.host))
+        self.guest.do("close", {})
+        self.guest.do("join", dict(code=self.view(self.host)["invite"], name="Ben"))
+        until(lambda: self.state(self.guest))
+        self.race(stock=True, order=["guest", "host"])
+        self.same(lambda s: s["index"] == 1)
+        self.race(stock=True, order=["host", "guest"])
+        self.same(lambda s: s["round"] == 2)
+        self.assertEqual(self.state(self.host)["results"]["host"]["points"], 25)
+        self.host.do("start_game", {})
+        self.assertEqual(self.started, ["steam"])
+        self.guest.do("cars", dict(cars="swofty"))
+        self.same(lambda s: s.get("cars") == "swofty")
+        self.host.do("start_game", {})
+        self.assertNotEqual(self.started[-1], "steam")
+
+    def test_a_host_who_comes_back_hears_about_the_friends_game(self):
+        until(lambda: self.view(self.host)["status"].get("guest"))
+        career_id = self.host.link.item["id"]
+        self.host.settings["port"] = self.host.link.port
+        self.host.do("close", {})
+        until(lambda: not self.guest.link.connected)
+        self.host.do("open", dict(id=career_id))
+        until(lambda: self.state(self.host))
+        until(lambda: self.view(self.host)["status"].get("guest"), 20)
+
+    def test_a_forgotten_question_is_not_a_no(self):
+        self.both("simulate")
+        self.same(lambda s: s["events"] == 1)
+        self.host.do("undo", {})
+        self.same(lambda s: s["votes"].get("host") == ["undo"])
+        self.guest.do("upgrade", dict(dept="aero"))
+        until(lambda: any("Ask again" in t for t in self.said(self.host)))
+        self.assertFalse([t for t in self.said(self.host) if "said no" in t])
+
+    def test_returning_from_a_winter_save(self):
+        old = json.loads(json.dumps(self.host.link.snap))
+        old["state"].update(phase="winter")
+        with mock.patch.object(self.host.link, "snap", old):
+            self.host.link.take(old | dict(version=old["version"] + 1, state=old["state"] | dict(events=3, phase="weekend")))
+
+    def test_telemetry_through_another_program_is_on(self):
+        now = dict(line="", on=True, port=20777, format="2026", local=True, locked=False)
+        for rivals, on in ((["SimHub.exe"], True), ([], False)):
+            with mock.patch.object(pc, "telemetry", lambda: now), mock.patch.object(pc, "udp_rivals", lambda port: rivals):
+                self.assertEqual(self.guest.view()["pc"]["telemetry"], on)
+
+    def test_qualifying_driven_before_the_sprint_was_agreed_is_kept(self):
+        self.host.do("close", {})
+        self.host.do("new", dict(host="Ann", first=2026))
+        until(lambda: self.state(self.host))
+        self.guest.do("close", {})
+        self.guest.do("join", dict(code=self.view(self.host)["invite"], name="Ben"))
+        until(lambda: self.state(self.guest))
+        for n in (1, 2):
+            self.both("simulate")
+            self.same(lambda s: s["events"] == n)
+        self.assertEqual(career.session(self.state(self.host)), "sprint_qualifying")
+        self.race(self.host, kind=8)
+        until(lambda: self.view(self.host)["held"])
+        self.both("simulate")
+        self.same(lambda s: s["events"] == 3)
+        self.assertEqual(len(self.view(self.host)["held"]), 1)
+        self.both("simulate")
+        self.same(lambda s: career.session(s) == "qualifying")
+        held = self.view(self.host)["held"]
+        self.assertIn("main race", held[0]["notes"][0])
+        self.host.do("send_result", dict(uid=held[0]["uid"]))
+        until(lambda: self.state(self.guest)["reports"].get("host"))
+
     # ------------------------------------------------------------ the restart button
 
     def test_an_old_restart_does_not_close_the_game(self):
@@ -222,8 +381,11 @@ class Pair(Folder):
 
     def test_modded_cars_restart_through_the_launcher(self):
         self.host.settings["launch_mods"] = "C:\\x\\swofty-launcher.exe"
-        self.host.restart_game(dict(year=2016))
+        self.host.restart_game(dict(year=2016, cars="swofty"))
         self.assertEqual(self.started, ["C:\\x\\swofty-launcher.exe"])
+        self.host.restart_game(dict(year=2016))
+        self.assertEqual(self.started.pop(), "steam")
+        self.host.restart_game(dict(year=2016, cars="swofty"))
         self.assertIn("Press Play", self.said(self.host)[-1])
 
     def test_restart_needs_both_and_happens_once_on_each_pc(self):
@@ -328,7 +490,7 @@ class Pair(Folder):
         self.host.do("close", {})
         files = self.host.view()["careers"][0]["backups"]
         self.assertEqual(len(files), 2)
-        self.host.do("restore_file", dict(id=career_id, file=files[1]))
+        self.host.do("restore_file", dict(id=career_id, file=files[1]["file"]))
         self.assertEqual(until(lambda: self.state(self.host))["events"], 1)
         with self.assertRaises(Refused):
             self.host.do("restore_file", dict(id=career_id, file="..\\..\\settings.json"))
@@ -366,7 +528,7 @@ class Pair(Folder):
         path.write_bytes(b"\0" * 9000)
         with self.assertRaisesRegex(Refused, "damaged"):
             self.host.do("open", dict(id=item["id"]))
-        self.host.do("restore_file", dict(id=item["id"], file=self.host.view()["careers"][0]["backups"][0]))
+        self.host.do("restore_file", dict(id=item["id"], file=self.host.view()["careers"][0]["backups"][0]["file"]))
         self.assertEqual(until(lambda: self.state(self.host))["events"], 1)
 
     def test_damaged_settings_are_kept_aside(self):

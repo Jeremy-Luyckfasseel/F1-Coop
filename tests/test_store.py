@@ -4,8 +4,9 @@ import multiprocessing
 import os
 import sqlite3
 import unittest
+from unittest import mock
 
-from coop import career, network
+from coop import career, network, store as store_module
 from coop.career import Refused, Stale
 from coop.store import KEEP_BACKUPS, Store
 
@@ -119,6 +120,30 @@ class Saves(Folder):
         with self.assertRaisesRegex(Refused, "damaged"):
             network.adopt(files[0], self.folder / "copy2")
         self.assertFalse((self.folder / "copy2").exists())
+
+    def test_backups_of_another_timeline_stay_apart(self):
+        for _ in range(3):
+            self.both("simulate")
+        self.act("host", "restore", version=1)
+        self.both("simulate")
+        newest = store_module.backups(self.folder / "c/backups")
+        self.assertEqual(len(newest), 4)
+        self.assertEqual(Store(newest[0]).read()["state"], self.store.read()["state"])
+
+    def test_going_back_keeps_how_you_play(self):
+        self.both("simulate")
+        self.act("host", "ai", level=90)
+        self.act("guest", "cars", cars="swofty")
+        s = self.both("undo")
+        self.assertEqual((s["events"], s["ai"], s["cars"]), (0, 90, "swofty"))
+
+    def test_a_failed_backup_is_reported(self):
+        with mock.patch.object(Store, "backup", side_effect=OSError(28, "No space left")):
+            self.both("simulate")
+        self.assertIn("No space", self.store.backup_error)
+        self.assertEqual(self.store.read()["state"]["events"], 1)
+        self.both("simulate")
+        self.assertEqual(self.store.backup_error, "")
 
     def test_damage_is_noticed(self):
         self.both("simulate")

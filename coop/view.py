@@ -150,6 +150,9 @@ def build(s, me):
         index=s["index"],
         sessions=seasons.sessions(year, s["round"]),
         pack=packs.for_year(year),
+        cars=s.get("cars", "game"),
+        car_year=career.car_year(year),
+        ai=dict(usual=s.get("ai"), level=career.ai_level(s)),
         upgrades=dict(
             wanted=upgrades.stamp(s) if upgrades.supported(year) else None,
             installed=upgrades.on_cars(),

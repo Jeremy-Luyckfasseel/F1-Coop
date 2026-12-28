@@ -17,9 +17,20 @@ from .career import check, digest, encode
 KEEP_BACKUPS = 10
 
 
+def backups(folder):
+    """The automatic backups in a folder, newest save first."""
+
+    def age(path):
+        version = path.stem.rpartition("-v")[2]
+        return int(version) if version.isdigit() else 0, path.name
+
+    return sorted(Path(folder).glob("*.sqlite"), key=age, reverse=True)
+
+
 class Store:
     def __init__(self, path):
         self.path = Path(path)
+        self.backup_error = ""
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
@@ -141,11 +152,14 @@ class Store:
 
     def autobackup(self):
         folder = self.path.parent / "backups"
-        s = self.read()["state"]
-        self.backup(folder / f"{s['events']:04}-{s['year']}-r{s['round']:02}.sqlite")
-        for old in sorted(folder.glob("*.sqlite"), key=lambda p: p.stat().st_mtime)[
-            :-KEEP_BACKUPS
-        ]:
+        snap = self.read()
+        s = snap["state"]
+        # The save's version keeps counting after going back, so no backup replaces another one.
+        self.backup(
+            folder
+            / f"{s['events']:04}-{s['year']}-r{s['round']:02}-v{snap['version']:06}.sqlite"
+        )
+        for old in backups(folder)[KEEP_BACKUPS:]:
             old.unlink(missing_ok=True)
 
     def write(self, who, career_id, base, op, payload, *, before_commit=None):
@@ -206,8 +220,10 @@ class Store:
         if event is not None:
             try:
                 self.autobackup()
-            except (OSError, sqlite3.Error):
-                pass  # the save itself is committed; a full disk must not lose the race
+                self.backup_error = ""
+            except (OSError, sqlite3.Error, career.Refused) as exc:
+                # The save itself is committed; a full disk must not lose the race.
+                self.backup_error = str(exc) or type(exc).__name__
         return result
 
     def _rewind(self, db, s, version):
@@ -215,5 +231,9 @@ class Store:
         prior = self._load(db, version)["state"]
         self._events(db, prior, 1000)
         prior.update(attempt=s["attempt"], restarts=s["restarts"], players=s["players"])
+        for choice in ("ai", "cars"):  # how you play now, not part of the career's past
+            prior.pop(choice, None)
+            if choice in s:
+                prior[choice] = s[choice]
         career.reset_attempt(prior)
         return prior

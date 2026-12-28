@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -28,6 +29,7 @@ WM_CLOSE = 0x0010
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+iphlpapi = ctypes.WinDLL("iphlpapi")
 kernel32.CreateToolhelp32Snapshot.restype = w.HANDLE
 kernel32.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
 kernel32.CloseHandle.argtypes = [w.HANDLE]
@@ -62,6 +64,11 @@ kernel32.Process32NextW.argtypes = [w.HANDLE, ctypes.POINTER(ProcessEntry)]
 
 def processes(names):
     """IDs of the running programs with one of these file names."""
+    return [pid for pid, name in programs() if name.lower() in names]
+
+
+def programs():
+    """(ID, file name) of every running program."""
     snap = kernel32.CreateToolhelp32Snapshot(2, 0)
     if snap == w.HANDLE(-1).value:
         return []
@@ -70,8 +77,7 @@ def processes(names):
     try:
         more = kernel32.Process32FirstW(snap, ctypes.byref(entry))
         while more:
-            if entry.name.lower() in names:
-                found.append(entry.pid)
+            found.append((entry.pid, entry.name))
             more = kernel32.Process32NextW(snap, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snap)
@@ -80,6 +86,43 @@ def processes(names):
 
 def game_running(names=GAME_EXES):
     return bool(processes(names))
+
+
+def game_build():
+    """Which build of the game is installed, or None. The shops have different ones."""
+    shop, folder = "steam", steam_game()
+    if not folder:
+        shop, folder = "ea", ea_game()
+    if not folder:
+        return None
+    try:
+        with open(folder / "F1_25.exe", "rb") as exe:
+            head = exe.read(4096)
+        at = int.from_bytes(head[60:64], "little")
+        stamp = head[at + 8 : at + 12]
+        return [shop, int.from_bytes(stamp, "little")] if len(stamp) == 4 else None
+    except OSError:
+        return None
+
+
+def udp_rivals(port):
+    """Other programs that listen on this UDP port. Windows lets them, without any data."""
+    size = w.DWORD(0)
+    table = None
+    for _ in range(4):  # the table can grow between asking for its size and reading it
+        code = iphlpapi.GetExtendedUdpTable(table, ctypes.byref(size), False, 2, 1, 0)
+        if code != 122:
+            break
+        table = ctypes.create_string_buffer(size.value)
+    if code or table is None:
+        return []
+    count = int.from_bytes(table.raw[:4], "little")
+    pids = {
+        pid
+        for _, number, pid in struct.iter_unpack("<III", table.raw[4 : 4 + 12 * count])
+        if socket.ntohs(number & 0xFFFF) == port and pid != os.getpid()
+    }
+    return sorted({name for pid, name in programs() if pid in pids}) if pids else []
 
 
 def windows_of(pids):
@@ -107,7 +150,12 @@ def close_game(names=GAME_EXES, timeout=60):
         if time.monotonic() - asked > 5:
             asked = time.monotonic()
             for hwnd in windows_of(pids):
-                user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                if not user32.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+                    check(
+                        ctypes.get_last_error() != 5,
+                        "F1 25 runs as administrator, so F1 Co-op can't close it. Press Alt+F4 "
+                        "in the game, and turn off Run as administrator for Steam and the game",
+                    )
         time.sleep(0.25)
 
 
@@ -171,6 +219,10 @@ def telemetry_file():
     return documents() / "My Games/F1 25/hardwaresettings/hardware_settings_config.xml"
 
 
+LOCKED = (
+    "Windows can't open F1 25's settings file. If your Documents folder is in OneDrive, "
+    "right-click My Games there and choose Always keep on this device"
+)
 UDP_LINE = re.compile(rb"<udp\b[^>]*/>")
 
 
@@ -178,8 +230,10 @@ def telemetry(path=None):
     """The game's telemetry settings, or None when the game has never run on this PC."""
     try:
         line = UDP_LINE.search((path or telemetry_file()).read_bytes())
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError:
+        return dict(line="", on=False, port=0, format="", local=False, locked=True)
     if not line:
         return None
     found = dict(re.findall(r'(\w+)="([^"]*)"', line[0].decode("utf-8", "replace")))
@@ -189,6 +243,7 @@ def telemetry(path=None):
         port=int(found.get("port", "0") or 0),
         format=found.get("format", ""),
         local=found.get("ip") == "127.0.0.1" and found.get("broadcast") != "true",
+        locked=False,
     )
 
 
@@ -211,6 +266,7 @@ def enable_telemetry(port, path=None, running=None):
     """Switch telemetry on for this PC only. Returns the old line so it can be put back."""
     now = telemetry(path)
     check(now is not None, "Start F1 25 once first, so it creates its settings")
+    check(not now["locked"], LOCKED)
     line = now["line"]
     for key, value in dict(
         enabled="true", broadcast="false", ip="127.0.0.1", port=port, format="2026"

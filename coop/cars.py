@@ -51,7 +51,9 @@ def kilograms(s):
 
 
 def stamp(s):
-    return f"1.{s['year']}.{s['round']}"
+    """Which upgrades these are: the round, plus a mark of the weights themselves."""
+    mark = career.digest([s["year"], kilograms(s)])[:8]
+    return f"1.{s['year']}.{s['round']}+{mark}"
 
 
 def files(s, game):
@@ -104,8 +106,13 @@ def write(s, game, folder):
 
 def tool():
     exe = packs.launcher()
-    cli = exe and exe.with_name("swofty.exe")
-    check(cli and cli.is_file(), "Install Swofty Launcher to put upgrades on the cars")
+    check(exe, "Install Swofty Launcher to put upgrades on the cars")
+    cli = exe.with_name("swofty.exe")
+    check(
+        cli.is_file(),
+        "Swofty Launcher's swofty.exe is gone. Look in Windows Security under Protection history, "
+        "or install Swofty Launcher again",
+    )
     return cli
 
 
@@ -148,6 +155,12 @@ def install(s, data=None):
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     return stamp(s)
+
+
+def remove(data=None):
+    """Take the upgrades out of Swofty Launcher again. Only ever our own add-on."""
+    check(not pc.game_running(), "Close F1 25 first")
+    swofty("addons", "remove", "--yes", ADDON, data=data)
 
 
 def on_cars(folder=None):

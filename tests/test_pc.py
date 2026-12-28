@@ -49,6 +49,21 @@ class CloseGame(unittest.TestCase):
         pc.close_game(("no-such-game.exe",))
 
 
+class Administrator(unittest.TestCase):
+    def test_a_game_run_as_administrator_is_explained(self):
+        def refuse(*_):
+            pc.ctypes.set_last_error(5)
+            return 0
+
+        with (
+            mock.patch.object(pc, "processes", lambda names: [1]),
+            mock.patch.object(pc, "windows_of", lambda pids: [1]),
+            mock.patch.object(pc.user32, "PostMessageW", refuse),
+            self.assertRaisesRegex(Refused, "administrator"),
+        ):
+            pc.close_game(timeout=5)
+
+
 class Telemetry(Folder):
     def setUp(self):
         super().setUp()
@@ -76,6 +91,11 @@ class Telemetry(Folder):
         with self.assertRaises(Refused):
             pc.enable_telemetry(20777, self.file, running=True)
         self.assertEqual(self.file.read_bytes(), XML.encode())
+
+    def test_a_locked_file_is_not_a_missing_one(self):
+        self.assertTrue(pc.telemetry(self.folder)["locked"])  # a folder can't be read as a file
+        with self.assertRaisesRegex(Refused, "OneDrive"):
+            pc.enable_telemetry(20777, self.folder, running=False)
 
     def test_strange_files_are_left_alone(self):
         for text in ("", "<a/>", XML.replace("<motion>", '<motion><udp enabled="true" />'), XML.replace("</motion>", "")):
@@ -168,6 +188,16 @@ class Rest(Folder):
         with mock.patch.object(pc, "steam_game", lambda: None), mock.patch.object(pc, "ea_game", lambda: None):
             with self.assertRaises(Refused):
                 pc.start_program("steam")
+
+    def test_game_build(self):
+        exe = bytearray(4096)
+        exe[60:64] = (128).to_bytes(4, "little")
+        exe[136:140] = (1794312636).to_bytes(4, "little")
+        (self.folder / "F1_25.exe").write_bytes(exe)
+        with mock.patch.object(pc, "steam_game", lambda: self.folder):
+            self.assertEqual(pc.game_build(), ["steam", 1794312636])
+        with mock.patch.object(pc, "steam_game", lambda: self.folder / "gone"):
+            self.assertIsNone(pc.game_build())
 
     def test_addresses_are_usable_by_a_friend(self):
         for a in pc.addresses():

@@ -29,6 +29,10 @@ MAX_REPLY = 64 * 1024 * 1024
 WAIT = 20  # seconds a "watch" stays open before it answers without news
 
 
+class OtherVersion(Refused):
+    """One of you updated F1 Co-op first. What was sent can still arrive later."""
+
+
 def _context(server):
     check(getattr(ssl, "HAS_PSK", False), "This Python has no pre-shared-key TLS")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
@@ -131,6 +135,8 @@ class Handler(socketserver.BaseRequestHandler):
                     msg = _receive(stream, MAX_REQUEST)
                     try:
                         reply = {"data": self.server.dispatch(actor, msg)}
+                    except OtherVersion as exc:
+                        reply = {"error": str(exc), "later": True}
                     except Refused as exc:
                         reply = {"error": str(exc), "stale": isinstance(exc, Stale)}
                     except sqlite3.Error:
@@ -219,15 +225,16 @@ class Server(socketserver.ThreadingTCPServer):
             online=self.online(),
             status=self.status,
             restart_age=now - self.restarted,
+            backup_error=self.store.backup_error,
         )
         return snap
 
     def dispatch(self, who, msg):
         check(isinstance(msg, dict), "Malformed request")
-        check(
-            msg.get("version") == VERSION,
-            f"You need the same F1 Co-op version. The host has {VERSION}",
-        )
+        if msg.get("version") != VERSION:
+            raise OtherVersion(
+                f"You need the same F1 Co-op version. The host has {VERSION}."
+            )
         if self.closed:
             raise ConnectionError("The host closed the career")
         op, payload = msg["op"], msg["payload"]

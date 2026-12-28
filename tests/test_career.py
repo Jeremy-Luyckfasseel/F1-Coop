@@ -52,6 +52,46 @@ class Results(unittest.TestCase):
         self.assertEqual(event["rows"][0]["driver"], "guest")
         self.assertEqual((s["index"], s["reports"]), (1, {}))
 
+    def test_a_typed_result_matches_the_same_order_from_the_game(self):
+        s = start()
+        game = results(s, ["guest", "host"], host=dict(penalty_s=5))
+        typed = [dict(r, laps=0, penalty_s=0, time_ms=0, best_ms=0) for r in game]
+        for first, second in (("typed", "game"), ("game", "typed")):
+            t = copy.deepcopy(s)
+            rows = dict(typed=typed, game=game)
+            apply(t, "host", "report", report(t, rows[first], source=first))
+            event = apply(t, "guest", "report", report(t, rows[second], source=second))
+            self.assertEqual((event["source"], event["rows"][1]["laps"]), ("game", 50))
+        for change in (dict(host=dict(status="dnf")), dict(host=dict(best_ms=1))):
+            t = copy.deepcopy(s)
+            other = [dict(r, **change.get(r["driver"], {})) for r in typed]
+            apply(t, "host", "report", report(t, game))
+            self.assertIsNone(apply(t, "guest", "report", report(t, other, source="typed")))
+
+    def test_taking_back_is_asked_again_after_an_order(self):
+        s = start()
+        s["before"] = 1
+        apply(s, "host", "undo", {})
+        apply(s, "guest", "upgrade", dict(dept="aero"))
+        self.assertIsNone(apply(s, "guest", "undo", {}))
+        self.assertEqual(apply(s, "host", "undo", {}), "undo")
+
+    def test_upgrades_lower_the_ai_level(self):
+        for year in seasons.YEARS:
+            s = start(year)
+            self.assertIsNone(career.ai_level(s))
+            apply(s, "host", "ai", dict(level=90))
+            before = career.ai_level(s)
+            s["dev"]["williams"]["parts"]["aero"] = 8
+            self.assertLess(career.ai_level(s), before)
+            if year >= 2025:
+                self.assertEqual(before, 90)
+        for level in (None, 111, -1, 5.0, True):
+            with self.subTest(level=level), self.assertRaises(Refused):
+                apply(s, "host", "ai", dict(level=level))
+        with self.assertRaises(Refused):
+            apply(s, "host", "cars", dict(cars="none"))
+
     def test_small_time_differences_still_agree(self):
         s = start()
         a, b = results(s), results(s)

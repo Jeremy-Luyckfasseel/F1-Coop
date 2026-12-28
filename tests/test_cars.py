@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from unittest import mock
 
 from coop import career, cars, packs, pc
 from coop.career import Refused
@@ -49,6 +50,18 @@ class Cars(Folder):
         with self.assertRaises(Refused):
             cars.files(career.new(first=2026) | {}, self.folder)
 
+    def test_other_weights_are_another_version(self):
+        s = career.new(first=2026)
+        before = cars.stamp(s)
+        s["dev"]["ferrari"]["parts"]["aero"] = 2
+        self.assertNotEqual(cars.stamp(s), before)
+
+    def test_a_missing_part_of_the_launcher_is_explained(self):
+        exe = self.folder / "swofty-launcher.exe"
+        exe.touch()
+        with mock.patch.object(packs, "launcher", lambda: exe), self.assertRaisesRegex(Refused, "Protection history"):
+            cars.tool()
+
     def test_the_real_launcher_accepts_it(self):
         if not packs.launcher() or not pc.game_folder() or pc.game_running():
             self.skipTest("Needs Swofty Launcher and F1 25, with the game closed")
@@ -58,8 +71,14 @@ class Cars(Folder):
         data.mkdir()
         for rd in (1, 2):  # a later round replaces the earlier one
             s["round"] = rd
-            self.assertEqual(cars.install(s, data=data), f"1.2026.{rd}")
-            self.assertEqual(cars.on_cars(data), f"1.2026.{rd}")
+            version = cars.install(s, data=data)
+            self.assertRegex(version, rf"^1\.2026\.{rd}\+[0-9a-f]{{8}}$")
+            self.assertEqual(cars.on_cars(data), version)
+        s["dev"]["williams"]["parts"]["aero"] = 5  # other upgrades in the same round
+        self.assertNotEqual(cars.install(s, data=data), version)
+        self.assertEqual(cars.on_cars(data), cars.stamp(s))
+        cars.remove(data)
+        self.assertIsNone(cars.on_cars(data))
 
 
 if __name__ == "__main__":

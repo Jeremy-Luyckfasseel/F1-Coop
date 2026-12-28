@@ -15,7 +15,7 @@ import threading
 import time
 import traceback
 
-from . import VERSION, career, cars, live, network, packs, pc, view
+from . import VERSION, career, cars, live, network, packs, pc, seasons, store, view
 from .career import Offline, Refused, Stale, check
 
 HOME = Path(os.environ.get("COOP_HOME") or Path(os.environ["LOCALAPPDATA"]) / "F1Coop")
@@ -28,8 +28,11 @@ DEFAULTS = dict(
     launch="steam",
     launch_mods=None,
     auto_restart=False,
+    upgrades_build=None,  # the game's build when the upgrades were made
     last=None,
 )
+COPY_EVERY = 10  # seconds between the guest's copies of the save
+JUST_COUNTED = 120  # seconds in which a second result of the same kind is probably the same one
 LINK_ERRORS = (OSError, ssl.SSLError, EOFError)
 
 
@@ -218,8 +221,8 @@ class App:
 
     def _adopt(self, source, item):
         folder = self.home / "careers" / f"{int(time.time())}-{secrets.token_hex(3)}"
-        store = network.adopt(source, folder, item["me"])
-        career_id = store.read()["state"]["career"]
+        save = network.adopt(source, folder, item["me"])
+        career_id = save.read()["state"]["career"]
         self._add(
             dict(
                 id=career_id,
@@ -300,8 +303,7 @@ class App:
 
     def launcher_for(self, s):
         """Where these cars are started from: the game itself, or Swofty Launcher."""
-        upgraded = cars.supported(s["year"]) and cars.on_cars() == cars.stamp(s)
-        if s["year"] >= 2025 and not upgraded:
+        if s.get("cars", "game") == "game":
             return self.settings["launch"] or "steam"
         chosen = self.settings["launch_mods"] or packs.launcher()
         check(chosen, "Install Swofty Launcher for these cars")
@@ -310,8 +312,20 @@ class App:
     def upgrades_on(self):
         """Put this round's upgrades on the real cars, through Swofty Launcher."""
         check(self.link and self.link.snap, "Open a career first")
-        version = cars.install(self.link.snap["state"])
-        self.notice(f"Upgrades for this round are on the cars (version {version})")
+        cars.install(self.link.snap["state"])
+        self.settings["upgrades_build"] = pc.game_build()
+        self.save()
+        self.notice("This round's upgrades are in Swofty Launcher")
+
+    def forwarded(self, port):
+        """The player gave us a port of our own, and another program gets the game's data."""
+        return self.settings["telemetry_port"] != live.PORT and bool(
+            pc.udp_rivals(port)
+        )
+
+    def upgrades_off(self):
+        cars.remove()
+        self.notice("The upgrades are out of Swofty Launcher")
 
     def start_game(self):
         check(self.link and self.link.snap, "Open a career first")
@@ -368,9 +382,14 @@ class App:
                 game=pc.game_folder() is not None or s["launch"] != "steam",
                 running=pc.game_running(),
                 telemetry=bool(
-                    now and now["on"] and now["port"] == s["telemetry_port"] and now["local"]
+                    now
+                    and now["on"]
+                    and (now["port"] == s["telemetry_port"] or self.forwarded(now["port"]))
+                    and now["local"]
+                    and now["format"] in ("2025", "2026")
                 ),
-                telemetry_known=now is not None,
+                telemetry_known=now is not None and not now["locked"],
+                telemetry_locked=pc.LOCKED if now and now["locked"] else "",
                 telemetry_changed=s["telemetry_before"] is not None,
                 vpn=pc.has_vpn(),
                 swofty=bool(s["launch_mods"] or packs.launcher()),
@@ -399,6 +418,7 @@ class App:
             "settings": lambda: self.change_settings(p),
             "start_game": self.start_game,
             "upgrades_on": self.upgrades_on,
+            "upgrades_off": self.upgrades_off,
         }
         if op in simple:
             simple[op]()
@@ -438,17 +458,23 @@ ACTIONS = {
     "cancel",
     "decline",
     "restore",
+    "ai",
+    "cars",
 }
-ANYTIME = {"rename", "undo", "restore", "cancel", "decline"}  # these don't depend on the current session
+ANYTIME = {"rename", "undo", "restore", "cancel", "decline", "ai", "cars"}  # these don't depend on the current session
 
 
 def backups(item):
     """The automatic backups of a career this PC hosts, newest first."""
     if item["role"] != "host":
         return []
-    return sorted(
-        (p.name for p in (Path(item["folder"]) / "backups").glob("*.sqlite")), reverse=True
-    )
+    out = []
+    for path in store.backups(Path(item["folder"]) / "backups"):
+        try:
+            out.append(dict(file=path.name, at=path.stat().st_mtime))
+        except OSError:
+            continue
+    return out
 
 
 def reach(addresses, port, key, who):
@@ -472,9 +498,13 @@ def reach(addresses, port, key, who):
     if refused:
         raise refused
     raise Refused(
-        "Your friend's PC doesn't answer. Is their F1 Co-op open, and are you both on "
-        "the same Tailscale network?"
+        "Your friend's PC doesn't answer. Is their F1 Co-op open, are you both on the same "
+        "Tailscale network, and does their firewall or antivirus allow F1 Co-op (Python)?"
     )
+
+
+def sort_of(session):
+    return "qualifying" if session.endswith("qualifying") else "race"
 
 
 def place(s):
@@ -496,13 +526,18 @@ class Link:
         self.public = None
         self.server = self.listener = self.hotkey = None
         self.listener_error = ""
+        self.rivals = []  # programs that wait for telemetry on our port
+        self.mine = {}
+        self.counted = (-1e9, "")  # when the last session counted here, and its kind
         self.pending = app.home / "results" / item["id"]
         self.held = self._kept()  # finished sessions that haven't counted yet, by UID
         self.outbox = queue.Queue()
         self.last_status = None
         self.restarts = None
         self.seen_votes = None
-        self.mirrored = None
+        self.mirrored = None  # the save's version in the guest's copy
+        self.copied = -1e9
+        self.copied_history = None
         self.withdrawn = False  # this player took their own request back
         if self.hosting:
             folder = Path(item["folder"])
@@ -541,7 +576,9 @@ class Link:
         for path in sorted(self.pending.glob("*.json"), key=lambda p: p.stat().st_mtime):
             try:
                 kept = json.loads(path.read_text("utf-8"))
-                out[path.stem] = dict(game=kept["game"], at=kept["at"], tried=False)
+                out[path.stem] = dict(
+                    game=kept["game"], at=kept["at"], why=str(kept.get("why", "")), tried=False
+                )
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         return out
@@ -559,13 +596,14 @@ class Link:
                 self._open_listener()
 
     def _open_listener(self):
-        if self.listener and self.listener.is_alive():
+        port = self.app.settings["telemetry_port"]
+        if self.listener and self.listener.is_alive() and self.listener.wanted == port:
             return
         if self.listener:
             self.listener.stop()
         was = self.listener_error
         try:
-            self.listener = live.Listener(self.on_game, self.app.settings["telemetry_port"])
+            self.listener = live.Listener(self.on_game, port)
             self.listener.start()
             self.listener_error = ""
         except Refused as exc:
@@ -609,6 +647,7 @@ class Link:
                 with network.connection(
                     (self.address, self.port), self.me, self.key
                 ) as send:
+                    self.last_status = None  # a host that restarted knows nothing about us
                     self.take(send("show"))
                     delay = 0.5
                     while self.running:
@@ -637,6 +676,15 @@ class Link:
             self.snap = snap
             self.connected, self.error = True, ""
             s = snap["state"]
+            if (
+                old
+                and old["state"]["phase"] == "weekend"
+                and s["events"] > old["state"]["events"]
+            ):
+                self.counted = (time.monotonic(), sort_of(career.session(old["state"])))
+            trouble = snap.get("backup_error")
+            if trouble and trouble != (old or {}).get("backup_error"):
+                self.app.notice(f"The host's PC couldn't write a backup: {trouble}", "error")
             if old and (
                 s["events"] > old["state"]["events"]
                 or s["restarts"] > old["state"]["restarts"]
@@ -646,7 +694,12 @@ class Link:
                 for uid, item in list(self.held.items()):
                     # A simulated session doesn't say which one it was, so the player decides.
                     simulated = item["game"]["session"].get("simulated")
-                    if not simulated and self._judge(old["state"], item)[0]:
+                    if simulated or not self._judge(old["state"], item)[0]:
+                        continue
+                    if self._still_to_come(old["state"], item):
+                        item["why"] = "Is this the qualifying for the main race?"
+                        self._keep(uid, item)
+                    else:
                         self._drop(uid)
             if self.item["name"] != s["name"]:
                 self.item["name"] = s["name"]
@@ -655,7 +708,6 @@ class Link:
                 self._watch_no(old["state"], s)
             self._watch_restart(s, snap["restart_age"])
             self._watch_votes(s)
-            self._watch_copy(s)
             self._recheck(s)
         self.app.poke()
 
@@ -676,6 +728,11 @@ class Link:
         if mine and self.me not in s["votes"] and place(before) == place(s):
             if self.withdrawn or before["restarts"] != s["restarts"]:
                 self.withdrawn = False
+            elif mine == ["undo"] and any(before[k] != s[k] for k in ("dev", "offers", "next")):
+                self.app.notice(
+                    "Upgrades or contracts changed, so your question to take back the session "
+                    "is gone. Ask again if you still want to"
+                )
             else:
                 self.app.notice(f"{s['players'][career.other(self.me)]} said no")
 
@@ -704,25 +761,28 @@ class Link:
         except Refused as exc:
             self.app.notice(str(exc), "error")
 
-    def _watch_copy(self, s):
-        """The guest keeps a complete copy after every session."""
-        if self.hosting or self.mirrored == s["history"]:
+    def _copy(self):
+        """The guest keeps a complete copy, a few seconds behind at most."""
+        now = time.monotonic()
+        if self.hosting or not (self.snap and self.connected):
             return
-        self.mirrored = s["history"]
-
-        def copy():
-            try:
-                data = base64.b64decode(self._request("mirror"), validate=True)
-                target = self.app.home / "copies" / f"{self.item['id']}.sqlite"
-                target.parent.mkdir(parents=True, exist_ok=True)
-                part = target.with_suffix(".new")
-                part.write_bytes(data)
-                network.Store(part).verify()
-                os.replace(part, target)
-            except (Refused, ValueError, sqlite3.Error, *LINK_ERRORS):
-                self.mirrored = None  # the next change tries again
-
-        self.app.later(copy)
+        version, history = self.snap["version"], self.snap["state"]["history"]
+        if self.mirrored == version:
+            return
+        if history == self.copied_history and now - self.copied < COPY_EVERY:
+            return  # a finished session never waits
+        self.copied = now
+        try:
+            data = base64.b64decode(self._request("mirror"), validate=True)
+            target = self.app.home / "copies" / f"{self.item['id']}.sqlite"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            part = target.with_suffix(".new")
+            part.write_bytes(data)
+            network.Store(part).verify()
+            os.replace(part, target)
+            self.mirrored, self.copied_history = version, history
+        except (Refused, ValueError, sqlite3.Error, *LINK_ERRORS):
+            pass  # the next round tries again
 
     # ------------------------------------------------------------ doing things
 
@@ -779,15 +839,56 @@ class Link:
             return
         with self.app.lock:
             s = self.snap and self.snap["state"]
-            item = dict(game=game, at=s and [s["year"], s["round"]])
+            item = dict(
+                game=game,
+                at=s and [s["year"], s["round"], s["restarts"]],
+                why=self._doubt(s, game),
+            )
+            if not game["session"].get("simulated"):
+                # The same result can come without its session number first.
+                for uid, twin in list(self.held.items()):
+                    if (
+                        twin["game"]["session"].get("simulated")
+                        and twin["game"]["cars"] == game["cars"]
+                    ):
+                        self._drop(uid)
             self.held[game["uid"]] = item | dict(tried=False)
-            try:
-                write_json(self.pending / f"{game['uid']}.json", item)
-            except OSError as exc:
-                self.app.log_error(exc)  # it still counts, as long as F1 Co-op stays open
+            self._keep(game["uid"], item)
             if s:
                 self._recheck(s)
         self.app.poke()
+
+    def _keep(self, uid, item):
+        try:
+            kept = {k: item[k] for k in ("game", "at", "why")}
+            write_json(self.pending / f"{uid}.json", kept)
+        except OSError as exc:
+            self.app.log_error(exc)  # it still counts, as long as F1 Co-op stays open
+
+    def _still_to_come(self, s, item):
+        """A normal qualifying could pass for the sprint's, but this round still needs it."""
+        later = seasons.sessions(s["year"], s["round"])[s["index"] + 1 :]
+        return (
+            live.KINDS.get(item["game"]["session"]["type"]) == "qualifying"
+            and career.session(s) == "sprint_qualifying"
+            and "qualifying" in later
+        )
+
+    def _doubt(self, s, game):
+        """Why a result that just came in might belong to a session that already counted."""
+        if not s or s["phase"] != "weekend" or game["session"].get("simulated"):
+            return ""
+        kind = "race" if game["session"]["type"] in live.RACES else "qualifying"
+        when, last = self.counted
+        if kind == last and time.monotonic() - when < JUST_COUNTED:
+            return "This came in right after a session counted. Is it really a new one?"
+        early = kind == "race" and sort_of(career.session(s)) == "qualifying"
+        drove = self.me in s["reports"] or any(
+            i["game"]["session"]["type"] not in live.RACES for i in self.held.values()
+        )
+        if early and not drove:
+            return "This race came in while the career waited for qualifying. Is it this round's?"
+        return ""
 
     def _judge(self, s, item):
         """(report, problem) for a finished session against what the career expects now."""
@@ -797,8 +898,16 @@ class Link:
             rows, notes = live.match(game, career.context(s), career.grid(s), self.me)
         except Refused as exc:
             return None, str(exc)
-        if item["at"] not in (None, [s["year"], s["round"]]):
-            notes = ["You drove this before the career got to this round.", *notes][:12]
+        at = item["at"]
+        if at is None:
+            notes = ["You drove this before F1 Co-op reached your friend's PC.", *notes]
+        elif at[:2] != [s["year"], s["round"]]:
+            notes = ["You drove this before the career got to this round.", *notes]
+        elif at[2:] not in ([], [s["restarts"]]):
+            notes = ["You two restarted after this result came in.", *notes]
+        if item.get("why"):
+            notes = [item["why"], *notes]
+        notes = notes[:12]
         uid = f"{self.me}-{game['uid']}"
         report = dict(
             context=career.context(s), source="game", uid=uid, rows=rows, notes=notes
@@ -819,6 +928,7 @@ class Link:
         """Sends results and this PC's status. A result stays queued until it has arrived."""
         while self.running:
             self._status()
+            self._copy()
             self._listen()  # another program may have let go of the telemetry port
             try:
                 uid, report = self.outbox.get(timeout=2)
@@ -854,12 +964,21 @@ class Link:
 
     def _status(self):
         s = self.snap["state"] if self.snap else None
+        have = packs.installed()
+        ids = packs.season_ids(s["year"]) if s else ()
         status = dict(
             running=pc.game_running(),
             telemetry=bool(self.listener and self.listener.heard),
             now=self.listener.now() if self.listener else None,
-            pack=packs.for_year(s["year"])["ready"] if s else False,
+            pack=packs.for_year(s["year"], have)["ready"] if s else False,
+            packs=[have.get(i) for i in ids if i],
+            upgrades=have.get(cars.ADDON),
+            build=pc.game_build(),
         )
+        rivals = pc.udp_rivals(self.listener.port) if self.listener else []
+        if (status, rivals) != (self.mine, self.rivals):
+            self.mine, self.rivals = status, rivals
+            self.app.poke()
         if status == self.last_status or not self.connected:
             return
         try:
@@ -917,6 +1036,11 @@ class Link:
         found = ([self.public] if self.public else []) + pc.addresses()
         return network.invite(self.guest_key, found, self.port, career.other(self.me))
 
+    def _rebuilt(self):
+        """The game was updated since the upgrades were made for it."""
+        was, now = self.app.settings["upgrades_build"], self.mine.get("build")
+        return bool(was and now and self.mine.get("upgrades") and was != now)
+
     def view(self):
         out = dict(
             role="host" if self.hosting else "guest",
@@ -925,6 +1049,9 @@ class Link:
             invite=self.invite(),
             public=self.public is not None,
             listener_error=self.listener_error,
+            rivals=self.rivals,
+            mine=self.mine,
+            rebuilt=self._rebuilt(),
             heard=bool(self.listener and self.listener.heard),
             hotkey=bool(self.hotkey and self.hotkey.works),
             held=[],

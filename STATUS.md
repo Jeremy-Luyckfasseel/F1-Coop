@@ -1,18 +1,19 @@
 # What is tested
 
-Version 1.0.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308) and Swofty Launcher 1.13.24.
+Version 1.1.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308) and Swofty Launcher 1.13.24.
 
 **No race has been driven with F1 Co-op yet, and it hasn't run on two PCs.** Treat it as ready for a first evening together, not as proven.
 
 ## Checked by itself
 
-`python -m tests` runs 134 tests. They cover:
+`python -m tests` runs 166 tests. They cover:
 
 - the full career from 2016 to 2026: 237 rounds, 528 sessions, both players changing teams on the way
 - points, sprints and countback of each year, contracts, upgrades, undo
-- results read from telemetry for every year. The packets are made up from the grids, plus three really recorded ones
+- results read from telemetry for every year, with that year's own cars and with the game's cars standing in. The packets are made up from the grids, plus three really recorded ones
 - two complete copies of the app on one PC: joining, results that match, differ or arrive late, restarts, the host or the friend dropping out, the friend taking over from their copy and the old host joining again
 - results that still wait for a click, a closed app, a full disk or qualifying to be agreed first
+- a player who leaves early, a late copy of an old race, a result from before a restart, both PCs on different versions
 - a save cut off halfway, damaged saves, backups, 50 clicks at once
 - wrong invite codes, garbage on the port, other websites trying to reach the window
 
@@ -28,15 +29,19 @@ Version 1.0.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308)
 
 | Year | What is still open |
 |---|---|
-| 2025, 2026 | A private lobby with two players and AI in the right seats, and both PCs reporting the same result. How an upgrade feels on track |
-| 2016 to 2024 | Everything in the game. The season packs aren't installed, so their cars, drivers, telemetry and shared rooms are untested |
+| 2025, 2026 | A private lobby with two players and AI, and both PCs reporting the same result. If the suggested AI level feels right |
+| 2016 to 2024 | The same, with the game's cars standing in |
+| 2016 to 2024 with season packs | Everything in the game. The packs aren't installed, and racing together with them costs money |
+
+F1 Co-op recognises the stand-in cars by the team numbers in the game's telemetry. Those come from two open-source telemetry readers, and only a real lobby can confirm them. If a number is missing, the result waits for a click. If two were swapped, F1 Co-op wouldn't notice, so compare the first result with the game's.
 
 Also open: the connection between your homes, the friend's copy from the EA app instead of Steam, and what the game keeps of a Two Player Career when both close it in the middle of a race.
 
 ## Known limits
 
 - The Restart race button closes and starts the game. F1 25 has no known way to restart a race for two players from inside, and the career here never loads or changes the game's own career.
-- Upgrades can't be put on the 2016 to 2024 cars yet. Their add-ons have to be installed before that can be built.
-- What an upgrade is worth, on paper and in kilograms, is an estimate.
+- The game's cars don't change with your upgrades or with the year. Only the suggested AI level does. Upgrades on the cars themselves work for 2025 and 2026 alone, through Swofty Launcher.
+- Racing the real 2016 to 2024 cars together isn't possible for free with today's version of the game.
+- What an upgrade is worth, on paper and in kilograms or AI level, is an estimate.
 - 23 of the 237 rounds are on circuits that F1 25 doesn't have. Some others have today's layout.
 - Results come from both PCs. If only one saw the finish, the other player has to accept it.

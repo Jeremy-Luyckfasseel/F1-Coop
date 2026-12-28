@@ -44,6 +44,15 @@ KINDS = {
     18: "time trial",
 }
 RACES = (15, 16, 17)
+CARS = 24
+# The telemetry's numbers for the game's own teams, as our team IDs: 2025 cars, then 2026 cars.
+# Taken from two open-source telemetry readers; EA's own list wasn't checked.
+OWN = (
+    "mercedes ferrari red_bull williams silverstone enstone faenza haas mclaren hinwil cadillac"
+).split()
+GAME_TEAMS = {i: (2025, t) for i, t in enumerate(OWN[:10])} | {
+    476 + i: (2026, t) for i, t in enumerate(OWN)
+}
 
 
 def header(packet):
@@ -116,6 +125,7 @@ class Reader:
         self.uid = None
         self.session = self.cars = self.result = None
         self.player = None
+        self.humans = set()  # cars a person drove at any moment of this session
         self.done = set()
 
     def feed(self, packet):
@@ -124,29 +134,42 @@ class Reader:
             return None
         fmt, kind, uid, player = head
         # A session the game simulated sends only its result, without a number of its own.
-        simulated = uid == 0 and kind == 8 and self.session and self.cars
+        # Other packets without a number come from menus and say nothing about a session.
+        simulated = uid == 0
+        if simulated and not (kind == 8 and self.session and self.cars):
+            return None
         if uid != self.uid and not simulated:
             self.uid = uid
-            self.session = self.cars = self.result = None
-        self.player = player
+            self.session = self.cars = self.result = self.player = None
+            self.humans = set()
+        if player < CARS:  # someone who watches after retiring has no car: 255
+            self.player = player
         if kind == 1:
             self.session = read_session(packet)
         elif kind == 4:
             self.cars = read_cars(fmt, packet)
+            self.humans |= {i for i, c in self.cars.items() if c["human"]}
         else:
             self.result = read_result(packet)
-            self.mark = str(uid or sha256(packet[HEADER.size :]).hexdigest()[:24])
+            self.body = sha256(packet[HEADER.size :]).hexdigest()[:24]
+            self.mark = str(uid or self.body)
         if not (self.session and self.cars and self.result):
             return None
         if self.mark in self.done:
             return None
-        self.done.add(self.mark)
+        self.done |= {self.mark, self.body}  # the game can repeat a result without its number
         return dict(
             uid=self.mark,
             session={**self.session, "simulated": True} if simulated else self.session,
             player=self.player,
             cars=[
-                {**self.cars[i], **row, "index": i}
+                {
+                    **self.cars[i],
+                    **row,
+                    "index": i,
+                    "human": i in self.humans,
+                    "left": i in self.humans and not self.cars[i]["human"],
+                }
                 for i, row in self.result.items()
                 if i in self.cars
             ],
@@ -167,13 +190,23 @@ def same_driver(full, shown):
     return len(shown) >= 3 and plain(full).endswith(shown)
 
 
+def era(team, grid):
+    """The team one of the game's own cars stands for on this grid: 2016's Manor is a Cadillac."""
+    if team == "cadillac" and any(c["team"] == "manor" for c in grid.values()):
+        return "manor"
+    return team
+
+
 def right_session(expected, session):
     """Check it's the session the career waits for. Returns things a player should confirm."""
     code = session["type"]
     kind = KINDS.get(code, "unknown")
     wanted = expected.replace("_", " ")
     if session.get("simulated"):
-        return [f"The game simulated this session. Count it as the {wanted}?"]
+        return [
+            "The game sent this without a session number, as it does for a simulated session. "
+            f"Count it as the {wanted}?"
+        ]
     if expected in ("qualifying", "sprint_qualifying"):
         if kind == expected:
             return []
@@ -211,12 +244,17 @@ def match(game, ctx, grid, who):
         cars and len({c["position"] for c in cars}) == len(cars),
         "The game's result isn't complete",
     )
-    check(len(cars) <= len(grid), f"The game had {len(cars)} cars, this grid has {len(grid)}")
+    check(
+        len(cars) <= len(grid),
+        f"The game had {len(cars)} cars, but this grid has {len(grid)}",
+    )
     found = {}
     me = next((c for c in cars if c["index"] == game["player"]), None)
     check(me is not None and me["human"], "You weren't driving in that session")
     found[me["index"]] = who
     mates = [c for c in cars if c["human"] and c is not me]
+    if len(mates) > 1:  # someone who left early doesn't count when the friend is still there
+        mates = [c for c in mates if not c.get("left")]
     check(len(mates) <= 1, "There were more than two players in that session")
     friend = other(who)
     if mates:
@@ -224,12 +262,33 @@ def match(game, ctx, grid, who):
 
     names = {d: (c["original"] if d in PLAYERS else d) for d, c in grid.items()}
     left = [d for d in grid if d not in found.values()]
-    if not mates:
+    if not mates or mates[0].get("left"):
         notes.append("Your friend wasn't in the session at the end. An AI finished it.")
-    for test in (
-        lambda d, c: same_driver(names[d], c["name"]),
-        lambda d, c: grid[d]["number"] == c["number"],
-    ):
+    if me.get("left"):
+        notes.append("You weren't in the car at the end. An AI finished it.")
+
+    # The game's own cars can stand in for another year's, and multiplayer lobbies can fill them
+    # with made-up drivers. Then the team says who it is: an AI Ferrari is that year's Ferrari.
+    # The players themselves are known already, whatever car they took.
+    own = {c["index"]: GAME_TEAMS.get(c["team"]) for c in cars}
+    stock = all(own[c["index"]] for c in cars if not c["human"])
+
+    def team_of(car):
+        return era(own[car["index"]][1], grid)
+
+    if stock:
+        # The names only help to tell two team-mates apart, and only in the same year.
+        tests = [
+            lambda d, c: own[c["index"]]
+            and own[c["index"]] == (ctx["year"], grid[d]["team"])
+            and same_driver(names[d], c["name"])
+        ]
+    else:
+        tests = [
+            lambda d, c: same_driver(names[d], c["name"]),
+            lambda d, c: grid[d]["number"] == c["number"],
+        ]
+    for test in tests:
         for car in cars:
             if car["index"] in found:
                 continue
@@ -237,6 +296,14 @@ def match(game, ctx, grid, who):
             if len(hits) == 1:
                 found[car["index"]] = hits[0]
                 left.remove(hits[0])
+    if stock:
+        for car in sorted(cars, key=lambda c: (c["number"], c["name"], c["index"])):
+            if car["index"] in found:
+                continue
+            mine = [d for d in left if grid[d]["team"] == team_of(car)]
+            if mine:
+                found[car["index"]] = min(mine, key=lambda d: grid[d]["slot"])
+                left.remove(found[car["index"]])
     for car in cars:
         if car["index"] not in found:
             driver = left.pop(0)
@@ -246,7 +313,9 @@ def match(game, ctx, grid, who):
 
     # The AI team-mate shows which team a player really drove for.
     teams = {
-        c["team"]: grid[found[c["index"]]]["team"] for c in cars if not c["human"]
+        c["team"]: team_of(c) if stock else grid[found[c["index"]]]["team"]
+        for c in cars
+        if (own[c["index"]] if stock else not c["human"])
     }
     for car in [me, *mates]:
         driver = found[car["index"]]
@@ -289,6 +358,7 @@ class Listener(threading.Thread):
     def __init__(self, on_result, port=PORT):
         super().__init__(daemon=True)
         self.on_result = on_result
+        self.wanted = port
         self.reader = Reader()
         self.running = True
         self.heard = 0

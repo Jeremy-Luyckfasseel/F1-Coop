@@ -31,6 +31,7 @@ DEPARTMENTS = {
     "durability": dict(name="Durability", gain=0.0, cost=200, step=60, rounds=1),
 }
 MAX_LEVEL = 8
+PERCENT_PER_AI = 0.12  # lap time per point of AI level, F1Laps' estimate for the 2026 cars
 FAIL_CHANCE = 0.12
 NEW_RULES = (2017, 2022, 2026)  # big regulation changes wipe more of last year's work
 MAX_CARRY = 0.6
@@ -255,6 +256,30 @@ def ranking(s, year=None):
     return sorted(pace, key=lambda k: (pace[k], k))
 
 
+def car_year(year):
+    """Which of the game's own cars suit a year: 2026 has the eleven teams that 2016 needs."""
+    return 2026 if year in (2016, 2026) else 2025
+
+
+def ai_level(s):
+    """The AI level for this round, so your upgrades count in a race with the game's own cars.
+
+    The game's cars never change, so the AI moves instead: when a player's car is better against
+    the field than the car they really drive, the AI gets slower. With two teams it is the average.
+    """
+    usual = s.get("ai")
+    if usual is None or s["phase"] != "weekend":
+        return None
+    pace = gaps(s)
+    stock = {t["id"]: t["gap_percent"] for t in seasons.season(car_year(s["year"]))["teams"]}
+    middle, stock_middle = (sum(p.values()) / len(p) for p in (pace, stock))
+    better = 0.0
+    for team, _ in s["seats"].values():
+        driven = stock["cadillac" if team == "manor" else team]
+        better += ((middle - pace[team]) - (stock_middle - driven)) / 2
+    return max(0, min(110, round(usual - better / PERCENT_PER_AI)))
+
+
 def target(s, team):
     """The finish a team expects from its driver."""
     return 2 * ranking(s).index(team) + 2
@@ -370,8 +395,22 @@ def essence(rows):
 
 
 def agree(s):
+    """The rows to count when both reports say the same, or None. A typed result has no laps or
+    penalties, so against one only the order counts, and the fastest lap when it names one."""
     a, b = (s["reports"].get(w) for w in PLAYERS)
-    return bool(a and b) and essence(a["rows"]) == essence(b["rows"])
+    if not (a and b):
+        return None
+    if a["source"] == b["source"]:
+        return a["rows"] if essence(a["rows"]) == essence(b["rows"]) else None
+    typed, game = (a, b) if a["source"] == "typed" else (b, a)
+
+    def order(report):
+        return [[r["driver"], r["status"]] for r in report["rows"]]
+
+    quickest = fastest_lap(typed["rows"])
+    if order(typed) == order(game) and quickest in (None, fastest_lap(game["rows"])):
+        return game["rows"]
+    return None
 
 
 def simulate(s):
@@ -798,8 +837,21 @@ def both(s, who, vote):
 def apply(s, who, op, p):
     """Change the state. Returns the finished session's event, "undo", or None."""
     check(who in PLAYERS and isinstance(p, dict), "Unknown player")
+    if op in ("upgrade", "negotiate", "sign"):
+        # Taking a result back also takes these back, so an earlier yes no longer covers it.
+        s["votes"] = {w: v for w, v in s["votes"].items() if v != ["undo"]}
     if op == "rename":
         s["players"][who] = clean_name(p.get("name"))
+    elif op == "ai":
+        level = p.get("level")
+        check(type(level) is int and 0 <= level <= 110, "The AI level goes from 0 to 110")
+        s["ai"] = level
+    elif op == "cars":
+        check(p.get("cars") in ("game", "swofty"), "Choose which cars you drive")
+        if s.get("cars", "game") != p["cars"]:
+            s["cars"] = p["cars"]
+            chosen = "the game's own cars" if p["cars"] == "game" else "Swofty Launcher's cars"
+            say(s, f"{s['players'][who]} switched to {chosen}.")
     elif op == "cancel":
         s["votes"].pop(who, None)
     elif op == "decline":
@@ -850,8 +902,10 @@ def weekend(s, who, op, p):
     if op == "report":
         valid_report(s, who, p)
         s["reports"][who] = p
-        if agree(s):
-            return finish_session(s, s["reports"]["host"]["rows"], "game", s["reports"])
+        rows = agree(s)
+        if rows:
+            typed = all(r["source"] == "typed" for r in s["reports"].values())
+            return finish_session(s, rows, "typed" if typed else "game", s["reports"])
     elif op == "accept":
         theirs = s["reports"].get(other(who))
         check(theirs is not None, "Your friend hasn't sent a result")

@@ -4,7 +4,7 @@ from pathlib import Path
 import socket
 import unittest
 
-from coop import career, live
+from coop import career, live, pc
 from coop.career import Refused
 
 from .helpers import both, packets, until
@@ -81,6 +81,30 @@ class Matching(unittest.TestCase):
                     match(s, kind=16)
             both(s, "simulate")
 
+    def test_a_lobby_with_the_games_own_cars_and_made_up_drivers(self):
+        for year in career.seasons.YEARS:
+            s = career.new(first=year)
+            s["seats"] = {"host": ["ferrari", 1], "guest": ["haas", 0]}
+            both(s, "simulate")
+            order = sorted(career.grid(s), reverse=True)
+            seen = {}
+            for who in career.PLAYERS:
+                with self.subTest(year=year, who=who):
+                    rows, notes = match(s, who, order=order, stock=True)
+                    self.assertEqual(notes, [])
+                    career.valid_rows(s, rows)
+                    teams = [career.grid(s)[r["driver"]]["team"] for r in rows]
+                    self.assertEqual(teams, [career.grid(s)[d]["team"] for d in order])
+                    seen[who] = rows
+            self.assertEqual(career.essence(seen["host"]), career.essence(seen["guest"]))
+
+    def test_the_wrong_car_in_a_lobby_is_noticed(self):
+        s = self.race()
+        data = packets(s, "host", stock=True)
+        s["seats"]["host"] = ["mercedes", 0]
+        _, notes = live.match(finished(data), career.context(s), career.grid(s), "host")
+        self.assertIn("You drove another team's car", " ".join(notes))
+
     def test_wrong_session_or_circuit_never_counts(self):
         for options in (dict(track=7), dict(kind=15), dict(kind=5), dict(kind=18), dict(kind=1)):
             with self.subTest(options), self.assertRaises(Refused):
@@ -94,6 +118,42 @@ class Matching(unittest.TestCase):
     def test_watching_is_not_driving(self):
         with self.assertRaises(Refused):
             match(self.s, ai=("host",))
+
+    def test_a_player_who_left_early_is_still_that_player(self):
+        s = self.race()
+        for gone in career.PLAYERS:
+            session, there, result = packets(s, "host", uid=5, order=["guest", "host"])
+            away = packets(s, "host", uid=5, ai=(gone,))[1]
+            if gone == "host":  # watching after retiring: the header has no car
+                result = result[:27] + b"\xff" + result[28:]
+                self.assertEqual(live.header(result)[3], 255)
+            game = finished([session, there, away, result])
+            rows, notes = live.match(game, career.context(s), career.grid(s), "host")
+            self.assertEqual([r["driver"] for r in rows[:2]], ["guest", "host"])
+            self.assertEqual(len(notes), 1, notes)
+            self.assertIn("AI finished it", notes[0])
+
+    def test_a_players_custom_car_does_not_mix_up_the_others(self):
+        for year in (2016, 2021, 2025, 2026):
+            s = career.new(first=year)
+            both(s, "simulate")
+            order = sorted(career.grid(s), reverse=True)
+            for number in (41, 104, 255, 65535):
+                rows, notes = match(s, "host", order=order, stock=True, teams={"host": number})
+                with self.subTest(year=year, number=number):
+                    self.assertEqual(notes, [])
+                    self.assertEqual([career.grid(s)[r["driver"]]["team"] for r in rows], [career.grid(s)[d]["team"] for d in order])
+
+    def test_a_car_counts_for_its_team_when_the_game_has_later_line_ups(self):
+        s = career.new(first=2025)
+        both(s, "simulate")
+        grid = career.grid(s)
+        lawson = next(d for d in grid if "Lawson" in d)
+        tsunoda = next(d for d in grid if "Tsunoda" in d)
+        self.assertEqual((grid[lawson]["team"], grid[tsunoda]["team"]), ("red_bull", "faenza"))
+        numbers = {t: n for n, (y, t) in live.GAME_TEAMS.items() if y == 2025}
+        rows, notes = match(s, order=[tsunoda], teams={tsunoda: numbers["red_bull"], lawson: numbers["faenza"]})
+        self.assertEqual((rows[0]["driver"], notes), (lawson, []))
 
     def test_a_race_cut_short_needs_a_look(self):
         s = self.race()
@@ -137,6 +197,17 @@ class Listening(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "Another program"):
             live.Listener(print, listener.port)
 
+    def test_another_program_on_the_same_port_is_named(self):
+        import subprocess
+        import sys
+
+        code = "import socket,sys; s=socket.socket(2,2); s.bind(('0.0.0.0',0)); print(s.getsockname()[1],flush=True); sys.stdin.read()"
+        with subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as job:
+            port = int(job.stdout.readline())
+            self.assertEqual([n.lower() for n in pc.udp_rivals(port)], [Path(sys.executable).name.lower()])
+            job.stdin.close()
+        self.assertEqual(pc.udp_rivals(port), [])
+
     def test_a_session_the_game_simulated(self):
         s = career.new("T", "Ann", "Ben")
         reader = live.Reader()
@@ -146,6 +217,17 @@ class Listening(unittest.TestCase):
         self.assertTrue(game["session"]["simulated"])
         self.assertIn("simulated", live.right_session("race", game["session"])[0])
         self.assertIsNone(reader.feed(packets(s, "host")[0]))
+
+    def test_packets_without_a_session_number(self):
+        s = career.new("T", "Ann", "Ben")
+        session, cars, result = packets(s, "host")
+        nameless = [p[:7] + bytes(8) + p[15:] for p in (session, cars, result)]
+        self.assertEqual(live.header(nameless[2])[2], 0)
+        reader = live.Reader()
+        for data in (session, cars, *nameless[:2]):  # menus don't wipe the session
+            self.assertIsNone(reader.feed(data))
+        self.assertIsNotNone(reader.feed(result))
+        self.assertIsNone(reader.feed(nameless[2]))  # the same result again
 
     def test_every_order_of_packets_works(self):
         import itertools
