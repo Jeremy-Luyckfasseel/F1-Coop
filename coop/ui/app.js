@@ -99,7 +99,7 @@ async function follow() {
 function take(next) {
   const before = S;
   V = next; C = next.career; S = C && C.state;
-  if (before && S && (before.events !== S.events || before.id !== S.id)) { ui.log = null; ui.saves = null; }
+  if (!before || !S || before.events !== S.events || before.id !== S.id) { ui.log = null; ui.saves = null; }
   if (before && S && (before.year !== S.year || before.round !== S.round))
     for (const k of Object.keys(ui.draft)) if (/^[oc]-/.test(k)) delete ui.draft[k];
   for (const d of document.querySelectorAll("dialog[data-at]")) if (!C || !same(C.at, JSON.parse(d.dataset.at))) {
@@ -113,17 +113,26 @@ function take(next) {
 }
 function toast(text, kind) {
   const el = h("div", { class: "toast " + (kind === "error" ? "error" : "") }, text);
-  $("toasts").append(el);
+  const all = $("toasts");
+  all.append(el);
+  if (all.showPopover) { // shown again, so it lies above a dialog that opened later
+    if (all.matches(":popover-open")) all.hidePopover();
+    all.showPopover();
+  }
   setTimeout(() => el.remove(), kind === "error" ? 9000 : 6000);
 }
 
 // ------------------------------------------------------------ drawing
 
+let focus = null;
+const twins = (f) => [...$(f.area).querySelectorAll(f.tag)].filter((x) => x.id === f.id && (f.tag !== "BUTTON" || x.textContent === f.text));
 function draw() {
   // Everything is drawn again, so remember where the keyboard was and what was folded open.
   const active = document.activeElement, area = active && active.closest("#top, #tabs, #asks, #page");
-  const twins = (el) => [...$(area.id).querySelectorAll(el.tagName)].filter((x) => x.id === active.id && (el.tagName !== "BUTTON" || x.textContent === active.textContent));
-  const keep = area && [twins(active).indexOf(active), active.selectionStart, active.selectionEnd];
+  if (area) {
+    focus = { area: area.id, tag: active.tagName, id: active.id, text: active.textContent, from: active.selectionStart, to: active.selectionEnd };
+    focus.at = twins(focus).indexOf(active);
+  } else if (active !== document.body) focus = null; // else a pressed button that is switched off for a moment
   for (const d of $("page").querySelectorAll("details")) ui.open[d.firstChild.textContent] = d.open;
   $("top").replaceChildren(...top_());
   $("tabs").replaceChildren(...(S ? PAGES.map(([id, name]) => h("button", { type: "button",
@@ -132,13 +141,12 @@ function draw() {
   const page = lost ? gone() : !V ? p("Opening") : !C ? home() : !S ? connecting() : pages[ui.page]();
   $("page").replaceChildren(...[page].flat());
   for (const d of $("page").querySelectorAll("details")) d.open = ui.open[d.firstChild.textContent] ?? d.open;
-  if (keep) {
-    const el = twins(active)[keep[0]];
-    if (el) {
-      el.focus({ preventScroll: true });
-      try { if (keep[1] !== null && keep[1] !== undefined) el.setSelectionRange(keep[1], keep[2]); } catch { /* not a text field */ }
-    }
+  const el = focus && twins(focus)[focus.at];
+  if (el) {
+    el.focus({ preventScroll: true });
+    try { if (focus.from !== null && focus.from !== undefined) el.setSelectionRange(focus.from, focus.to); } catch { /* not a text field */ }
   }
+  if (!el || !el.disabled) focus = null;
 }
 function gone() {
   return h("div", { class: "stack" }, h("h1", {}, "F1 Co-op is closed"),
@@ -263,7 +271,7 @@ function backupBox(c) {
   box((d) => h("div", { class: "stack" }, h("h2", {}, "Continue from a backup"),
     p("F1 Co-op makes one after every session. Continuing from one creates a new save and a new invite code; the current save stays on the disk."),
     h("ul", { class: "rows" }, c.backups.map((b) => {
-      const m = /^(\d+)-(\d+)-r(\d+)/.exec(b.file);
+      const m = /^(?:kept\d+-)?(\d+)-(\d+)-r(\d+)/.exec(b.file);
       return h("li", {}, h("span", {}, m ? `${m[2]}, round ${+m[3]}, after ${plural(+m[1], "session")}` : b.file,
         h("span", { class: "soft", style: "display:block" }, new Date(b.at * 1000).toLocaleString("en-GB"))),
         h("button", { type: "button", onclick: () => { d.close(); run("restore_file", { id: c.id, file: b.file }); } }, "Continue from here"));
@@ -306,9 +314,12 @@ function typeBox() {
     p("Put everyone in finishing order. Type a new position, or use the arrows.", "soft"), list,
     race && h("label", {}, "Fastest lap", h("select", { onchange: (e) => { fastest = e.target.value; } },
       options([["", "Not known"], ...order.map((r) => [r.driver, r.name])]))),
-    h("div", { class: "row" }, h("button", { type: "button", class: "main", onclick: () => {
-      d.close();
-      run("typed_result", { at, rows: order.map((r) => ({ driver: r.driver, status: r.status, fastest: r.driver === fastest })) });
+    h("div", { class: "row" }, h("button", { type: "button", class: "main", onclick: async () => {
+      if (ui.busy) return;
+      delete d.dataset.at; // it stays open until the result has arrived, so nothing has to be typed twice
+      await run("typed_result", { at, rows: order.map((r) => ({ driver: r.driver, status: r.status, fastest: r.driver === fastest })) }, () => d.close());
+      if (d.open && C && same(C.at, at)) d.dataset.at = JSON.stringify(at);
+      else d.close();
     } }, "Send result"), h("button", { type: "button", onclick: () => d.close() }, "Cancel"))), true);
   d.dataset.at = JSON.stringify(at);
 }
@@ -382,7 +393,7 @@ function checks() {
     if (S.pack.ready && friend.pack && gap(mine.packs, friend.packs)) list.push(item(false, "You have different versions of the season pack", "Update it in Swofty Launcher on both PCs."));
   }
   const heard = C.heard, ready = heard || (pc.telemetry && !C.listener_error);
-  list.push(item(ready, heard ? "Receiving data from the game" : ready ? "Telemetry is on" : "Telemetry is off",
+  list.push(item(ready, heard ? "Receiving data from the game" : C.listener_error ? "F1 Co-op can't receive the game's data" : ready ? "Telemetry is on" : "Telemetry is off",
     C.listener_error || (C.rivals.length && !heard ? `${C.rivals.join(" and ")} also waits for the game's data on this port, and only one program gets it. Close it if results don't come in.` : null) || (ready ? null : pc.telemetry_locked || (pc.telemetry_known ? (pc.running ? (pc.telemetry_next ? "Close F1 25 once, and F1 Co-op turns it on." : "Close F1 25, then choose Turn on telemetry.") : "Without it you have to type in results.") : "F1 25's settings weren't found on this PC. Start the game once.")),
     !ready && !C.listener_error && pc.telemetry_known && button("Turn on telemetry", () => run("telemetry_on"))));
   const up = S.upgrades;
@@ -508,8 +519,8 @@ function results() {
 }
 function latest() {
   if (!S.latest) return null;
-  const l = S.latest, how = { simulated: "simulated", typed: "typed in", game: "from the game", skipped: "left out" }[l.source];
-  return h("div", { class: "row" }, p(`Last counted: ${l.year} round ${l.round}, ${kindName(l.session).toLowerCase()}, ${l.session.includes("qualifying") ? l.winner + " fastest" : "won by " + l.winner} (${how}).`, "soft"),
+  const l = S.latest, how = { simulated: "simulated", typed: "typed in", game: "from the game" }[l.source];
+  return h("div", { class: "row" }, p(l.source === "skipped" ? `Last: ${l.year} round ${l.round}, left out.` : `Last counted: ${l.year} round ${l.round}, ${kindName(l.session).toLowerCase()}, ${l.session.includes("qualifying") ? l.winner + " fastest" : "won by " + l.winner} (${how}).`, "soft"),
     S.can_undo && button("Take it back", () => confirmBox("Take back the last session?",
       "Upgrades you ordered and contracts you talked about or signed since then are taken back too, for both of you. Your friend has to agree.", "Take it back", () => run("undo")), "plain"));
 }
@@ -574,7 +585,7 @@ function onCars() {
       h("td", { class: "r" }, up.weights[t.id] ? `+${up.weights[t.id]} kg` : "Game's own weight")))))),
     h("div", { class: "row" }, button(done ? "Put them on again" : "Put upgrades on the cars", () => run("upgrades_on"), done ? "" : "main", { disabled: ui.busy || !V.pc.swofty || S.phase !== "weekend" }),
       up.installed && button("Take them out", () => run("upgrades_off")),
-      p(!V.pc.swofty ? "Swofty Launcher isn't installed here." : done ? "They're in Swofty Launcher. Start the game there." : "Close F1 25 first.", "soft")));
+      p(!V.pc.swofty ? "Swofty Launcher isn't installed here." : done ? "They're in Swofty Launcher. Start the game there." : V.pc.running ? "Close F1 25 first." : "", "soft")));
 }
 
 // ------------------------------------------------------------ contracts
@@ -603,6 +614,7 @@ function offers(m) {
     !m.choices.length && p("No offers right now. More teams call after the last race."),
     h("ul", { class: "rows" }, m.choices.map((c) => {
       const seat = "o-seat-" + c.team, years = "o-years-" + c.team, ask = "o-ask-" + c.team, first = c.seats[0];
+      const more = Math.max(c.salary * 1.1, c.salary + 0.1).toFixed(1);
       return h("li", {}, h("div", { style: "flex:1 1 230px" }, h("h3", {}, c.name), p(`${m.year} car: ${c.rank === 1 ? "fastest" : `number ${c.rank}`} on the grid`, "soft"),
         p(`${money(c.salary)} a year${c.agreed && !free ? ", agreed" : ""}${c.buyout ? `. Leaving early costs ${money(c.buyout)}` : ""}`)),
       !first ? p("No free seat", "soft") : h("div", { class: "row", style: "align-items:end" },
@@ -610,8 +622,8 @@ function offers(m) {
         h("div", { style: "width:105px" }, field(years, "For", { tag: "select", start: "1", kids: options([["1", "1 year"], ["2", "2 years"], ["3", "3 years"]]) })),
         button("Sign", () => confirmBox(`Sign with ${c.name}?`, `${plural(+read(years, 1), "year")} at ${money(c.salary)} a year. You can't take this back.`, "Sign",
           () => run("sign", { team: c.team, slot: +read(seat, first.slot), years: +read(years, 1) })), "main"),
-        !free && !c.agreed && c.patience > 0 && [h("div", { style: "width:110px" }, field(ask, "Ask for ($M)", { type: "number", step: "0.1", min: "0", start: (c.salary * 1.1).toFixed(1) })),
-          button("Negotiate", () => run("negotiate", { team: c.team, salary: +read(ask, (c.salary * 1.1).toFixed(1)) }, () => { delete ui.draft[ask]; })),
+        !free && !c.agreed && c.patience > 0 && [h("div", { style: "width:110px" }, field(ask, "Ask for ($M)", { type: "number", step: "0.1", min: "0", start: more })),
+          button("Negotiate", () => run("negotiate", { team: c.team, salary: +read(ask, more) }, () => { delete ui.draft[ask]; })),
           h("span", { class: "soft" }, `${plural(c.patience, "try", "tries")} left`)]));
     })));
 }
@@ -682,7 +694,7 @@ function settings() {
         h("span", {}, "Say yes to restarts automatically", h("span", { class: "soft", style: "display:block" }, "Your friend's button then restarts your game right away."))),
       !C.hotkey && p("Another program uses Ctrl+Alt+R, so only the button works.", "soft")),
     h("section", { class: "panel stack" }, h("h2", {}, "Results from the game"),
-      p(pc.telemetry || C.heard ? "Telemetry is on. F1 Co-op reads results from the game." : pc.telemetry_known ? "Telemetry is off, so F1 Co-op can't read results." : pc.telemetry_locked || "F1 25's settings weren't found on this PC. Start the game once."),
+      !C.listener_error && p(pc.telemetry || C.heard ? "Telemetry is on. F1 Co-op reads results from the game." : pc.telemetry_known ? "Telemetry is off, so F1 Co-op can't read results." : pc.telemetry_locked || "F1 25's settings weren't found on this PC. Start the game once."),
       C.listener_error && p(C.listener_error),
       C.rivals.length > 0 && p(`${C.rivals.join(" and ")} also listens on port ${s.telemetry_port}. Only one program gets the game's data there. Give F1 Co-op another port and let that program forward the data to it.`, "soft"),
       field("s-port", "Telemetry port", { type: "number", min: "1024", max: "65535", start: String(s.telemetry_port) }, "20777 is the game's own. Use another one only when SimHub or a wheel app forwards the data."),

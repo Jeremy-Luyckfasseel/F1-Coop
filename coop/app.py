@@ -47,8 +47,16 @@ LINK_ERRORS = (OSError, ssl.SSLError, EOFError)
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(".part")
-    part.write_text(json.dumps(value, indent=1, ensure_ascii=False), encoding="utf-8")
+    with part.open("w", encoding="utf-8") as file:
+        file.write(json.dumps(value, indent=1, ensure_ascii=False))
+        file.flush()
+        os.fsync(file.fileno())  # a power cut must not leave an empty file
     os.replace(part, path)
+
+
+def read_settings(file):
+    stored = json.loads(file.read_text(encoding="utf-8"))
+    return {k: stored[k] for k in DEFAULTS if k in stored}
 
 
 class App:
@@ -61,13 +69,19 @@ class App:
         self.revision = 1
         self.settings = dict(DEFAULTS)
         file = self.home / "settings.json"
+        self.notices = []
+        spare = file.with_suffix(".bak")
         if file.is_file():
             try:
-                stored = json.loads(file.read_text(encoding="utf-8"))
-                self.settings.update({k: stored[k] for k in DEFAULTS if k in stored})
+                self.settings.update(read_settings(file))
+                shutil.copy(file, spare)
             except (ValueError, TypeError):
                 shutil.copy(file, file.with_suffix(".damaged"))
-        self.notices = []
+                try:
+                    self.settings.update(read_settings(spare))
+                    self.notice("The settings were damaged. F1 Co-op uses the ones from its last start")
+                except (OSError, ValueError, TypeError):
+                    self.notice("The settings were damaged, so F1 Co-op starts with new ones", "error")
         self.router = None
         self.link = None
         self.telemetry_tried = False
@@ -235,13 +249,30 @@ class App:
         check(self.link is None, "Close the open career first")
         item = self.entry(career_id)
         check(item["role"] == "host", "Only the host has backups")
-        source = Path(item["folder"]) / "backups" / Path(str(name)).name
-        self._adopt(source, item)
+        old = Path(item["folder"])
+        source = old / "backups" / Path(str(name)).name
+        check(source.is_file(), "That backup doesn't exist")
+        try:
+            if (old / "career.sqlite").is_file():
+                store.Store(old / "career.sqlite").keep()
+        except (Refused, OSError, sqlite3.Error, KeyError, TypeError):
+            pass  # a damaged save is why they go back
+        self._adopt(source, item, old / "backups")
 
-    def _adopt(self, source, item):
+    def _adopt(self, source, item, before=None):
         folder = self.home / "careers" / f"{int(time.time())}-{secrets.token_hex(3)}"
         save = network.adopt(source, folder, item["me"])
         career_id = save.read()["state"]["career"]
+        if before:  # everything they could go back to stays in the list
+            files = store.backups(before)
+            again = 1 + max((int(store.KEPT.match(f.name)[0][4:-1]) for f in files if store.KEPT.match(f.name)), default=0)
+            (folder / "backups").mkdir()
+            for file in files:
+                name = file.name if store.KEPT.match(file.name) else f"kept{again}-{file.name}"
+                try:
+                    shutil.copy2(file, folder / "backups" / name)
+                except OSError:
+                    break  # the disk is full; they are still in the old folder
         self._add(
             dict(
                 id=career_id,
@@ -349,6 +380,9 @@ class App:
         for key in ("launch", "launch_mods"):
             if key in p:
                 value = p[key]
+                if isinstance(value, str):  # Windows copies a path with quotes around it
+                    value = value.strip().strip('"')
+                    value = "steam" if value.lower() == "steam" else value
                 check(
                     value in ("steam", None)
                     or (
@@ -620,6 +654,7 @@ class Link:
         self.mirrored = None  # the save's version in the guest's copy
         self.copied = -1e9
         self.copied_history = None
+        self.copy_failed, self.copy_failures = -1e9, 0
         self.withdrawn = False  # this player took their own request back
         if self.hosting:
             folder = Path(item["folder"])
@@ -861,6 +896,8 @@ class Link:
         every = COPY_EVERY_RELAY if relayed and COPY_EVERY else COPY_EVERY
         if history == self.copied_history and now - self.copied < every:
             return  # a finished session never waits
+        if now - self.copy_failed < every:
+            return
         self.copied = now
         try:
             data = zlib.decompress(base64.b64decode(self._request("mirror"), validate=True))
@@ -871,8 +908,16 @@ class Link:
             network.Store(part).verify()
             os.replace(part, target)
             self.mirrored, self.copied_history = version, history
+            self.copy_failures = 0
         except (Refused, ValueError, zlib.error, sqlite3.Error, *LINK_ERRORS):
-            pass  # the next round tries again
+            self.copy_failed = time.monotonic()  # tries again later
+            self.copy_failures += 1
+            if self.copy_failures == 4:
+                self.app.notice(
+                    "This PC can't get a new copy of the career, so its last one is getting old. "
+                    "Is the disk full?",
+                    "error",
+                )
 
     # ------------------------------------------------------------ doing things
 
@@ -908,12 +953,13 @@ class Link:
     def restart_key(self):
         """Ctrl+Alt+R: ask for a restart, or say yes to the friend's."""
         try:
+            check(self.snap is not None, "Still connecting. Try again in a moment")
             s = self.snap["state"]
             asked = s["votes"].get(career.other(self.me)) or []
             how = asked[1] if asked[:1] == ["restart"] else "game"
             self.act("restart", dict(how=how), place(s))
             self.app.chime()
-        except (Refused, TypeError) as exc:
+        except Refused as exc:
             self.app.notice(str(exc), "error")
 
     # ------------------------------------------------------------ results from the game

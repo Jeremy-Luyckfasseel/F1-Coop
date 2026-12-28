@@ -993,6 +993,7 @@ def weekend(s, who, op, p):
                 names=dict(s["players"]),
                 numbers={},
             )
+            s["latest"] = dict(year=s["year"], round=s["round"], session=kind, winner=None, source="skipped")
             say(s, f"You left out {current(s)['event']}.")
             advance(s)
             return event

@@ -329,8 +329,8 @@ def full(number):
 class Side:
     """One player's app in its own process. It can crash and start again."""
 
-    def __init__(self, who, folder, broker, port):
-        self.who, self.home, self.broker, self.port = who, folder / who, broker, port
+    def __init__(self, who, folder, broker, port, relay):
+        self.who, self.home, self.broker, self.port, self.relay = who, folder / who, broker, port, relay
         self.home.mkdir()
         self.telemetry = port + 1
         (self.home / "settings.json").write_text(json.dumps(dict(port=port + 2, telemetry_port=self.telemetry, telemetry_auto=False)), "utf-8")
@@ -338,7 +338,7 @@ class Side:
         self.start()
 
     def start(self):
-        self.run = subprocess.Popen([sys.executable, "-X", "utf8", __file__, "app", str(self.home), str(self.port), str(self.broker)])
+        self.run = subprocess.Popen([sys.executable, "-X", "utf8", __file__, "app", str(self.home), str(self.port), str(self.broker), str(self.relay)])
         end = time.monotonic() + 30
         while True:
             try:
@@ -382,12 +382,14 @@ class Side:
         return store.Store(Path(item["folder"]) / "career.sqlite")
 
 
-def app(home, port, broker):
+def app(home, port, broker, relay):
     """The real program, without a desktop, a game or the internet."""
     from coop import __main__ as main, meet, pc
 
     home = Path(home)
     meet.NTFY, meet.STUN, meet.MQTT, meet.secure = None, (), ("127.0.0.1", int(broker)), lambda raw, host: raw
+    if relay == "1":  # routers that never let the two through
+        meet.Udp.punch = lambda *args: None
     pc.telemetry_file = lambda: home / "none.xml"
     pc.desktop = lambda: home
     pc.start_program = lambda target: None
@@ -412,10 +414,10 @@ class Nothing:
 
 
 class Pair:
-    def __init__(self, r, folder, port=28700, ready=None, **chosen):
+    def __init__(self, r, folder, port=28700, ready=None, relay=0, **chosen):
         self.r, self.broker = r, helpers.Broker(Nothing())
         at = self.broker.server.getsockname()[1]
-        self.host, self.guest = Side("host", folder, at, port), Side("guest", folder, at, port + 10)
+        self.host, self.guest = Side("host", folder, at, port, relay), Side("guest", folder, at, port + 10, relay)
         self.sides = (self.host, self.guest)
         try:
             self.begin(r, ready, chosen)
@@ -445,8 +447,9 @@ class Pair:
             if not (a and b and a["state"] and b["state"] and a["connected"] and b["connected"] and all(a["online"].values()) and all(b["online"].values())):
                 return None
             a, b = a["state"], b["state"]
-            keys = ("events", "year", "round", "index", "phase", "votes", "seats", "drivers", "teams", "garage", "news", "calendar", "players", "reports")
-            return a if all(a[k] == b[k] for k in keys) else None
+            keys = ("events", "year", "round", "index", "phase", "votes", "seats", "teams", "garage", "news", "calendar", "players", "reports", "duel")
+            tables = [[(d["id"], d["points"], d["place"]) for d in x["drivers"]] for x in (a, b)]
+            return a if tables[0] == tables[1] and all(a[k] == b[k] for k in keys) else None
         return until(test, seconds, lambda: f"the two don't come together: {[{k: v for k, v in (x.view()['career'] or {}).items() if k in ('connected', 'error', 'online', 'way')} for x in self.sides]}")
 
     def drive(self, sides, order=None):
@@ -489,7 +492,7 @@ def settle(two, count):
 def pair(number, seconds):
     r, end, did = random.Random(number), time.monotonic() + seconds, collections.Counter()
     folder = Path(tempfile.mkdtemp())
-    two = Pair(r, folder, first=2025, last=2026)
+    two = Pair(r, folder, relay=number % 2, first=2025, last=2026)
     try:
         s = two.together()
         while time.monotonic() < end and s["phase"] == "weekend":
@@ -498,7 +501,8 @@ def pair(number, seconds):
             did[what] += 1
             if what == "drive":
                 two.drive(two.sides)
-                s = until(lambda: (x := two.together()) if (x := two.together())["events"] > count else None, 40, "a driven session doesn't count by itself")
+                until(lambda: two.host.state["events"] > count, 40, lambda: f"a driven session doesn't count by itself: {[side.view()['career']['held'] for side in two.sides]}")
+                s = two.together()
                 expect(s["events"] == count + 1, "a session counted twice")
             elif what == "simulate":
                 for side in two.sides:
@@ -637,6 +641,43 @@ class Edge:
         file.write_bytes(base64.b64decode(self.send("GET", window + "/screenshot")))
 
 
+def basics(edge, two, windows, odd):
+    """Things a random click rarely shows."""
+    host, window = two.host, windows[two.host]
+    page = "document.querySelectorAll('#tabs button')[{}].click();"
+    press = "const b = [...document.querySelectorAll('button')].filter((b) => b.textContent.trim() === {!r}).pop(); if (!b) return 'no button'; b.focus(); b.click();"
+
+    def wrong(test, what):
+        if not test:
+            odd[f"basics: {what}"] = ""
+
+    edge.js(window, page.format(5) + press.format("Show saves"))
+    time.sleep(1)
+    wrong(edge.js(window, "return !!ui.saves"), "the saves don't show")
+    host.do("close")
+    host.do("open", id=host.view()["careers"][0]["id"])
+    two.together()
+    time.sleep(1)
+    wrong(edge.js(window, "return !!S && ui.saves === null"), "another career's saves stay in the list")
+    if two.host.state["phase"] != "weekend":
+        return
+    edge.js(window, page.format(0) + press.format("Restart from the lobby"))  # the keyboard stays where it was
+    time.sleep(1)
+    wrong(edge.js(window, "return document.activeElement.textContent") == "Restart from the lobby", "the keyboard loses its place")
+    host.do("cancel")
+    time.sleep(0.5)
+    edge.js(window, press.format("Type in the result"))
+    edge.js(window, "window.call_ = call; call = async () => { throw new Error('no answer') };" + press.format("Send result"))
+    time.sleep(0.5)
+    wrong(edge.js(window, "return !!document.querySelector('dialog[open]')"), "a typed result is lost when it can't be sent")
+    top = "const t = document.querySelector('.toast').getBoundingClientRect(); return document.elementsFromPoint(t.x + 5, t.y + 5)[0].className + '|' + document.querySelector('#toasts').matches(':popover-open')"
+    wrong("true" in edge.js(window, top), "messages lie under a dialog")
+    edge.js(window, "call = window.call_;" + press.format("Send result"))
+    time.sleep(1)
+    wrong(not edge.js(window, "return !!document.querySelector('dialog[open]')"), "the dialog stays after the result was sent")
+    wrong(two.host.state["reports"]["host"], "the typed result didn't arrive")
+
+
 def robot(number, seconds, folder):
     r, out = random.Random(number), Path(folder)
     out.mkdir(exist_ok=True)
@@ -656,6 +697,7 @@ def robot(number, seconds, folder):
                 look = edge.js(window, LOOK)
                 if look["wide"]:
                     odd.setdefault(f"{side.who} {page}: wider than the window", 1)
+        basics(edge, two, windows, odd)
         end, clicks = time.monotonic() + seconds, 0
         while time.monotonic() < end:
             clicks += 1

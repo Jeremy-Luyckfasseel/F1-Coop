@@ -524,6 +524,10 @@ def chime(urgent=False):
     threading.Thread(target=play, daemon=True).start()
 
 
+def message(text):
+    ctypes.windll.user32.MessageBoxW(None, text, "F1 Co-op", 0x40040)  # information, on top
+
+
 def open_window(url):
     """Show the app in its own Edge window, or in the default browser."""
     for base in ("ProgramFiles(x86)", "ProgramFiles"):

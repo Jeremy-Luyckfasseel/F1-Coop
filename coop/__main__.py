@@ -18,19 +18,31 @@ IDLE = 600  # seconds without a window, a running game or an online friend
 
 
 def already_open(url):
+    """The version of the F1 Co-op that already runs there, or None."""
     try:
         opener = build_opener(ProxyHandler({}))
         with opener.open(url + "api/alive", timeout=2) as reply:
-            return json.loads(reply.read(1000)).get("app") == "F1 Co-op"
-    except (OSError, ValueError):
-        return False
+            said = json.loads(reply.read(1000))
+        return said.get("version", "older") if said.get("app") == "F1 Co-op" else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def show_open(url, version):
+    if version != VERSION:
+        pc.message(
+            f"Another version of F1 Co-op ({version}) is still running. "
+            f"Choose Quit in its window, then open F1 Co-op {VERSION} again."
+        )
+    pc.open_window(url)
 
 
 def in_use(app, window):
     if time.monotonic() - window.last_seen < IDLE or pc.game_running():
         return True
+    # Only the host waits for the friend. If both did, neither app would ever close.
     link = app.link
-    if not link or not link.snap:
+    if not (link and link.hosting and link.connected and link.snap):
         return False
     return bool(link.snap["online"].get(other(link.me)))
 
@@ -49,14 +61,17 @@ def main():
     parser.add_argument("--no-window", action="store_true", help="only print the address")
     args = parser.parse_args()
     url = f"http://127.0.0.1:{args.port}/"
-    if args.port and already_open(url):
-        pc.open_window(url)
+    if args.port and (version := already_open(url)):
+        show_open(url, version)
         return
     app = App(args.home)
     threading.excepthook = lambda info: app.log_error(info.exc_value)
     try:
         window = Window(app, args.port)
     except OSError:
+        if version := already_open(url):  # opened twice at the same moment
+            show_open(url, version)
+            return
         window = Window(app, 0)
     threading.Thread(target=window.serve_forever, daemon=True).start()
     last = app.settings["last"]
@@ -74,9 +89,10 @@ def main():
         pc.open_window(window.url)
         app.later(shortcut, app)
     try:
-        while not window.quit.wait(5):
-            if not in_use(app, window):
-                break
+        idle = 0
+        while idle < 6 and not window.quit.wait(5):
+            # A PC that just woke up gets half a minute to show that the window is still there.
+            idle = 0 if in_use(app, window) else idle + 1
     except KeyboardInterrupt:
         pass
     finally:

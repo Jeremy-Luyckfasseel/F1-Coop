@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 import json
 import os
+import re
 import sqlite3
 import zlib
 
@@ -15,6 +16,7 @@ from . import career
 from .career import check, digest, encode
 
 KEEP_BACKUPS = 10
+KEPT = re.compile(r"kept\d+-")  # backups from before the career went on from an older one
 
 
 def backups(folder):
@@ -143,23 +145,28 @@ class Store:
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_suffix(".part")
         part.unlink(missing_ok=True)
-        with closing(self.connect()) as db, closing(sqlite3.connect(part)) as copy:
-            db.backup(copy)
-            copy.execute("PRAGMA journal_mode=DELETE")
-        Store(part).verify()
-        os.replace(part, dest)
+        try:
+            with closing(self.connect()) as db, closing(sqlite3.connect(part)) as copy:
+                db.backup(copy)
+                copy.execute("PRAGMA journal_mode=DELETE")
+            Store(part).verify()
+            os.replace(part, dest)
+        finally:
+            part.unlink(missing_ok=True)  # a half copy on a full disk
         return dest
 
-    def autobackup(self):
-        folder = self.path.parent / "backups"
+    def keep(self):
+        """A backup of this moment."""
         snap = self.read()
         s = snap["state"]
         # The save's version keeps counting after going back, so no backup replaces another one.
-        self.backup(
-            folder
-            / f"{s['events']:04}-{s['year']}-r{s['round']:02}-v{snap['version']:06}.sqlite"
-        )
-        for old in backups(folder)[KEEP_BACKUPS:]:
+        name = f"{s['events']:04}-{s['year']}-r{s['round']:02}-v{snap['version']:06}.sqlite"
+        return self.backup(self.path.parent / "backups" / name)
+
+    def autobackup(self):
+        folder = self.keep().parent
+        own = [path for path in backups(folder) if not KEPT.match(path.name)]
+        for old in own[KEEP_BACKUPS:]:
             old.unlink(missing_ok=True)
 
     def write(self, who, career_id, base, op, payload, *, before_commit=None):

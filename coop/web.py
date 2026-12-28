@@ -8,7 +8,7 @@ import secrets
 import threading
 import time
 
-from . import seasons
+from . import VERSION, seasons
 from .career import Refused
 
 UI = Path(__file__).parent / "ui"
@@ -90,7 +90,7 @@ class Page(BaseHTTPRequestHandler):
             self.reply(body, kind)
         elif path == "/api/alive":
             if self.allowed(False):
-                self.reply({"app": "F1 Co-op"})
+                self.reply({"app": "F1 Co-op", "version": VERSION})
         elif path == "/api/state":
             if not self.allowed(True):
                 return

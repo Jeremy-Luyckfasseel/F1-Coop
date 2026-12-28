@@ -111,6 +111,9 @@ class Saves(Folder):
             self.both("simulate")
         files = sorted((self.folder / "c/backups").iterdir())
         self.assertEqual(len(files), KEEP_BACKUPS)
+        with mock.patch.object(Store, "verify", side_effect=OSError(28, "No space left")), self.assertRaises(OSError):
+            self.store.backup(self.folder / "half.sqlite")
+        self.assertEqual(list(self.folder.glob("half*")), [])
         copy = network.adopt(files[-1], self.folder / "copy")
         self.assertEqual(copy.read()["state"], self.store.read()["state"])
         self.assertEqual(len(copy.history()), KEEP_BACKUPS + 3)

@@ -497,6 +497,78 @@ class Pair(Folder):
         with self.assertRaises(Refused):
             self.host.do("restore_file", dict(id=career_id, file="..\\..\\settings.json"))
 
+    def test_the_wrong_backup_is_no_dead_end(self):
+        for n in range(1, 4):
+            self.both("simulate")
+            self.same(lambda s: s["events"] == n)
+        career_id = self.host.link.item["id"]
+        self.host.do("rename", dict(name="Anna"))  # after the last backup
+        for _ in range(2):  # the oldest one, twice
+            self.host.do("close")
+            files = self.host.view()["careers"][0]["backups"]
+            self.host.do("restore_file", dict(id=career_id, file=files[-1]["file"]))
+            self.assertEqual(until(lambda: self.state(self.host))["events"], 1)
+        self.host.do("close")
+        files = [f["file"] for f in self.host.view()["careers"][0]["backups"]]
+        self.assertEqual(len(files), len(set(files)))
+        self.host.do("restore_file", dict(id=career_id, file=files[0]))
+        s = until(lambda: self.state(self.host))
+        self.assertEqual((s["events"], s["players"]["host"]), (3, "Anna"))
+
+    def test_leaving_out_a_weekend_can_be_taken_back(self):
+        self.both("skip")
+        self.same(lambda s: s["round"] == 2)
+        self.assertEqual(self.view(self.guest)["state"]["latest"]["source"], "skipped")
+        self.both("undo")
+        self.same(lambda s: s["round"] == 1 and s["latest"] is None)
+
+    def test_only_the_host_waits_for_the_friend(self):
+        from types import SimpleNamespace
+
+        from coop.__main__ import in_use
+
+        gone = SimpleNamespace(last_seen=-1e9)
+        until(lambda: self.view(self.guest)["online"]["host"])
+        self.assertTrue(in_use(self.host, gone))
+        self.assertFalse(in_use(self.guest, gone))
+        self.playing = True
+        self.assertTrue(in_use(self.guest, gone))
+        self.playing = False
+        self.guest.do("close")
+        until(lambda: not self.view(self.host)["online"]["guest"])
+        self.assertFalse(in_use(self.host, gone))
+
+    def test_the_restart_key_before_the_friend_answers(self):
+        with mock.patch.object(self.guest.link, "snap", None):
+            self.guest.link.restart_key()
+        self.assertIn("Still connecting", " ".join(self.said(self.guest)))
+
+    def test_a_copy_that_fails_is_told_and_not_repeated_all_the_time(self):
+        link, asked = self.guest.link, []
+        request = link._request
+
+        def broken(op, *rest):
+            if op != "mirror":
+                return request(op, *rest)
+            asked.append(1)
+            raise OSError(28, "No space left")
+
+        with mock.patch.object(link, "_request", broken):
+            link.mirrored = None
+            until(lambda: len(asked) >= 4)
+            until(lambda: any("Is the disk full" in t for t in self.said(self.guest)))
+            with mock.patch.object(app_module, "COPY_EVERY", 60):
+                count = len(asked)
+                for _ in range(20):
+                    link._copy()
+                self.assertLessEqual(len(asked), count + 1)
+
+    def test_a_path_with_quotes(self):
+        self.host.do("settings", dict(launch='"C:\\Windows\\System32\\whoami.exe"'))
+        self.assertEqual(self.host.settings["launch"], "C:\\Windows\\System32\\whoami.exe")
+        self.host.do("settings", dict(launch=" Steam "))
+        self.assertEqual(self.host.settings["launch"], "steam")
+
     def test_a_click_for_an_older_moment_is_refused(self):
         at = self.view(self.host)["at"]
         self.both("simulate")
@@ -541,6 +613,14 @@ class Pair(Folder):
         self.addCleanup(app.stop)
         self.assertEqual(app.settings["careers"], [])
         self.assertTrue((home / "settings.damaged").is_file())
+        app.settings["name"] = "Ann"
+        app.save()
+        for _ in range(2):  # the second time only the spare file still has the name
+            again = app_module.App(home, sounds=False, everyone=False)
+            self.addCleanup(again.stop)
+            self.assertEqual(again.settings["name"], "Ann")
+            (home / "settings.json").write_bytes(bytes(300))
+        self.assertIn("damaged", self.said(again)[0])
 
     # ------------------------------------------------------------ easy setup
 

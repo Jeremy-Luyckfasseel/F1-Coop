@@ -116,7 +116,8 @@ details > *:not(summary) { margin-top: 10px; }
 
 dialog { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 26px 28px; width: min(560px, 92vw); }
 dialog::backdrop { background: #04130ecc; }
-#toasts { position: fixed; right: 20px; bottom: 20px; display: grid; gap: 9px; max-width: 420px; z-index: 5; }
+#toasts { inset: auto 20px 20px auto; margin: 0; padding: 0; border: 0; background: none; color: inherit; overflow: visible; max-width: 420px; }
+#toasts:popover-open { display: grid; gap: 9px; }
 .toast { background: #f1f5ec; color: #10281f; padding: 11px 15px; border-radius: 4px; font-weight: 500; }
 .toast.error { background: var(--stop); color: #fff; }
 

@@ -5,6 +5,7 @@ import json
 import threading
 import time
 import unittest
+from unittest import mock
 
 from coop import app as app_module, web
 
@@ -86,6 +87,20 @@ class Window(Folder):
         self.app.do = lambda op, p: 1 / 0
         self.assertIn("errors.log", self.do("open")[1]["error"])
         self.assertIn("ZeroDivisionError", (self.folder / "errors.log").read_text())
+
+    def test_a_second_start_finds_the_first(self):
+        from coop import VERSION, pc
+        from coop.__main__ import already_open, show_open
+
+        said, opened = [], []
+        self.assertEqual(already_open(self.window.url), VERSION)
+        self.assertIsNone(already_open("http://127.0.0.1:9/"))
+        with mock.patch.object(pc, "message", said.append), mock.patch.object(pc, "open_window", opened.append):
+            show_open(self.window.url, VERSION)
+            self.assertEqual(said, [])
+            show_open(self.window.url, "1.2.0")
+        self.assertIn("1.2.0", said[0])
+        self.assertEqual(opened, [self.window.url] * 2)
 
     def test_quit(self):
         self.do("quit")

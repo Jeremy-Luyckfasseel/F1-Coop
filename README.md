@@ -6,7 +6,7 @@ An F1 career for two friends on two PCs, from 2016 to 2026, driven in F1 25. You
 
 ## Set it up
 
-1. Unzip `F1-Coop-1.3.0.zip` anywhere and open **F1 Co-op.cmd**. If Windows shows a blue warning, choose **More info** and **Run anyway**: the zip isn't signed. From then on there is a shortcut on your desktop.
+1. Unzip `F1-Coop-1.3.1.zip` anywhere and open **F1 Co-op.cmd**. If Windows shows a blue warning, choose **More info** and **Run anyway**: the zip isn't signed. From then on there is a shortcut on your desktop.
 2. Choose **Start career**.
 3. Choose **Make the zip for my friend** and send them that zip. They unzip it, open **F1 Co-op.cmd** and choose **Join career**. The invite is already in it.
 
