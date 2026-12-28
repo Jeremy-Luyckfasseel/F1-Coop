@@ -26,7 +26,8 @@ class Copy:
         self.run = subprocess.Popen(
             [app / "runtime/python.exe", "-X", "utf8", "-m", "coop", "--no-window", "--port", str(port), "--home", tempfile.mkdtemp()], cwd=app
         )
-        self.token = re.search(r'[\w-]{32}', self.wait(lambda: urlopen(self.url).read().decode()).split("token", 1)[1])[0]
+        page = self.wait(lambda: urlopen(self.url).read().decode())
+        self.token = re.search(r'name="coop" content="([\w-]+)"', page)[1]
 
     @staticmethod
     def wait(test, seconds=40):
