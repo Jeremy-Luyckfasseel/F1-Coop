@@ -330,15 +330,26 @@ def full(number):
         begin = time.monotonic()
         player = Player(r, Path(folder), first=2016, last=2026)
         player.busy = 0.75
+        copy, sent = store.Store(Path(folder) / "friend.sqlite"), 0
+        copy.blank()
         for year in range(2016, 2027):
             t, version = time.monotonic(), player.snap["version"]
             player.play(lambda s: s["year"] > year)
             spent = time.monotonic() - t
             print(f"{year}: {spent:.0f} s, {1000 * spent / (player.snap['version'] - version):.0f} ms a save, "
                   f"file {player.store.path.stat().st_size / 1e6:.1f} MB", flush=True)
+            t, pieces, done = time.monotonic(), 0, False
+            while not done:
+                piece = player.store.news(**copy.end())
+                sent, pieces, done = sent + len(json.dumps(piece)), pieces + 1, copy.add(piece)
+            copy.verify()
+            expect(copy.end() == player.store.end(), "the friend's copy stays behind")
+            print(f"  friend's copy: {pieces} pieces in {time.monotonic() - t:.1f} s, {sent / 1e6:.1f} MB sent so far", flush=True)
         print({k: f"{n} times, {1000 * s / n:.0f} ms" for k, (n, s) in timed.items()}, flush=True)
         took = time.monotonic() - begin
         s, save = player.snap["state"], player.store
+        piece = json.dumps(save.news(**(copy.end() | dict(version=player.snap["version"] - 4, checksum=save.read(player.snap["version"] - 4)["checksum"]))))
+        print(f"after one session the friend's copy needs {len(piece) / 1000:.0f} kB")
         t = time.monotonic()
         for level in range(5):
             player.do("host", "ai", level=level)

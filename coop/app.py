@@ -1,6 +1,5 @@
 """The app on each PC: keeps the link alive, counts results, restarts the game, serves the window."""
 
-import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 import json
@@ -15,7 +14,6 @@ import ssl
 import threading
 import time
 import traceback
-import zlib
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from . import VERSION, career, cars, live, meet, network, packs, pc, seasons, store, view
@@ -42,6 +40,7 @@ COPY_EVERY = 10  # seconds between the guest's copies of the save
 COPY_EVERY_RELAY = 60  # the same when a public server passes everything on
 ROOT = Path(__file__).resolve().parent.parent
 JUST_COUNTED = 120  # seconds in which a second result of the same kind is probably the same one
+BUSY = ("SQLITE_FULL", "SQLITE_BUSY", "SQLITE_CANTOPEN")
 LINK_ERRORS = (OSError, ssl.SSLError, EOFError)
 
 
@@ -659,6 +658,7 @@ class Link:
         self.copied = -1e9
         self.copied_history = None
         self.copy_failed, self.copy_failures = -1e9, 0
+        self.copy_anew = False  # the copy on this PC can't be the start of the next one
         self.withdrawn = False  # this player took their own request back
         if self.hosting:
             folder = Path(item["folder"])
@@ -693,6 +693,8 @@ class Link:
             self.hotkey.start()
         threading.Thread(target=self._follow, daemon=True).start()
         threading.Thread(target=self._report, daemon=True).start()
+        if not self.hosting:
+            threading.Thread(target=self._keep_copy, daemon=True).start()
 
     def _kept(self):
         """Results that were still waiting when F1 Co-op closed."""
@@ -903,25 +905,74 @@ class Link:
         if now - self.copy_failed < every:
             return
         self.copied = now
+        target = self.app.home / "copies" / f"{self.item['id']}.sqlite"
+        part = target.with_suffix(".new")
         try:
-            data = zlib.decompress(base64.b64decode(self._request("mirror"), validate=True))
-            target = self.app.home / "copies" / f"{self.item['id']}.sqlite"
             target.parent.mkdir(parents=True, exist_ok=True)
-            part = target.with_suffix(".new")
-            part.write_bytes(data)
+            if not self._fetch(part, target, 1 if relayed else 0):
+                return  # the career was closed; the rest comes next time
             network.Store(part).verify()
             os.replace(part, target)
             self.mirrored, self.copied_history = version, history
             self.copy_failures = 0
-        except (Refused, ValueError, zlib.error, sqlite3.Error, *LINK_ERRORS):
-            self.copy_failed = time.monotonic()  # tries again later
-            self.copy_failures += 1
-            if self.copy_failures == 4:
-                self.app.notice(
-                    "This PC can't get a new copy of the career, so its last one is getting old. "
-                    "Is the disk full?",
-                    "error",
-                )
+        except (Offline, *LINK_ERRORS):
+            self._copy_trouble()  # what already arrived stays
+        except (Refused, KeyError, TypeError, ValueError, sqlite3.Error) as exc:
+            # A full or busy disk says nothing about the copy itself.
+            if getattr(exc, "sqlite_errorname", "SQLITE_ERROR") not in BUSY:
+                self.copy_anew = True
+            self._scrap(part)
+            self._copy_trouble()
+
+    def _fetch(self, part, target, pause):
+        """Bring the copy in `part` up to date, a piece at a time."""
+        copy = network.Store(part)
+        if not part.is_file():
+            self._scrap(part)
+            if target.is_file() and not self.copy_anew:
+                try:
+                    shutil.copyfile(target, part)
+                except OSError:
+                    self._scrap(part)
+                    raise
+            else:
+                copy.blank()
+        while True:
+            piece = self._request("mirror", copy.end())
+            if not self.running:
+                return False
+            if piece.get("again"):
+                self._scrap(part)
+                copy.blank()
+            elif copy.add(piece):
+                self.copy_anew = False
+                return True
+            else:
+                time.sleep(pause)  # leaves room for results on a public server
+
+    @staticmethod
+    def _scrap(part):
+        for path in (part, part.with_name(part.name + "-journal")):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # the next copy finds out
+
+    def _copy_trouble(self):
+        self.copy_failed = time.monotonic()  # tries again later
+        self.copy_failures += 1
+        if self.copy_failures == 4:
+            self.app.notice(
+                "This PC can't get a new copy of the career, so its last one is getting old. "
+                "Is the disk full?",
+                "error",
+            )
+
+    def _keep_copy(self):
+        """On its own, so that a long copy never holds up a result."""
+        while self.running:
+            self._copy()
+            time.sleep(0.5)
 
     # ------------------------------------------------------------ doing things
 
@@ -1068,7 +1119,6 @@ class Link:
         """Sends results and this PC's status. A result stays queued until it has arrived."""
         while self.running:
             self._status()
-            self._copy()
             self._listen()  # another program may have let go of the telemetry port
             self.app.auto_telemetry()
             try:

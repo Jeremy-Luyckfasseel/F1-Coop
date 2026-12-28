@@ -136,13 +136,57 @@ class Link(Folder):
         self.serve(port)
         self.assertEqual(self.ask("guest")["state"]["players"]["guest"], "Kept")
 
+    def fetch(self, copy):
+        pieces = 1
+        while not copy.add(self.ask("guest", "mirror", copy.end())):
+            pieces += 1
+        return pieces
+
+    def test_a_copy_grows_along(self):
+        from unittest import mock
+
+        from coop import store
+
+        copy = store.Store(self.folder / "m.sqlite")
+        copy.blank()
+        with mock.patch.object(store, "PIECE", 3000):
+            for _ in range(3):
+                for who in career.PLAYERS:
+                    self.ask(who, "simulate", {}, self.ask(who))
+            self.assertGreater(self.fetch(copy), 2)
+            for who in career.PLAYERS:  # going back removes nothing from the save
+                self.ask(who, "undo", {}, self.ask(who))
+            self.fetch(copy)
+        self.assertEqual(self.fetch(copy), 1)
+        piece = self.ask("guest", "mirror", copy.end())
+        self.assertEqual((piece["versions"], piece["events"]), ([], []))
+        self.assertEqual(copy.verify().history(), self.ask("host", "history"))
+        self.assertEqual(copy.end(), self.server.store.end())
+
+    def test_a_copy_of_another_line_starts_again(self):
+        end = self.server.store.end()
+        for wrong in (dict(end, checksum="x"), dict(end, version=99)):
+            self.assertEqual(self.ask("guest", "mirror", wrong), dict(again=True))
+
+    def test_a_copy_refuses_what_is_not_the_same(self):
+        from coop import store
+
+        copy = store.Store(self.folder / "m.sqlite")
+        copy.blank()
+        piece = self.ask("guest", "mirror", copy.end())
+        with self.assertRaises(Refused):
+            copy.add(dict(piece, used=["a result the host doesn't have"]))
+        self.assertEqual(copy.end()["version"], 0)
+        self.assertTrue(copy.add(piece))
+
     def test_mirror_is_a_complete_copy(self):
-        import base64
-        import zlib
+        from coop import store
 
         self.ask("host", "simulate", {}, self.ask("host"))
         self.ask("guest", "simulate", {}, self.ask("guest"))
-        (self.folder / "m.sqlite").write_bytes(zlib.decompress(base64.b64decode(self.ask("guest", "mirror"))))
+        part = store.Store(self.folder / "m.sqlite")
+        part.blank()
+        self.fetch(part)
         copy = network.adopt(self.folder / "m.sqlite", self.folder / "taken")
         self.assertEqual(copy.read()["state"], self.ask("host")["state"])
         self.assertNotEqual(

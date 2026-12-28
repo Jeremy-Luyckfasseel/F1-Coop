@@ -6,6 +6,7 @@ finished action in place. After every session a second, checked copy goes to bac
 
 from contextlib import closing
 from pathlib import Path
+import base64
 import json
 import os
 import re
@@ -16,6 +17,14 @@ from . import career
 from .career import check, digest, encode
 
 KEEP_BACKUPS = 10
+PIECE = 256 * 1024  # bytes of the save that go to the friend's copy at once
+TABLES = """
+    BEGIN IMMEDIATE;
+    CREATE TABLE versions(n INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP,
+        actor TEXT, action TEXT, hash TEXT, body BLOB);
+    CREATE TABLE events(hash TEXT PRIMARY KEY, body BLOB);
+    CREATE TABLE used(uid TEXT PRIMARY KEY);
+"""
 KEPT = re.compile(r"kept\d+-")  # backups from before the career went on from an older one
 
 
@@ -44,13 +53,7 @@ class Store:
         check(not self.path.exists(), "A career is already saved there")
         with closing(self.connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
-                BEGIN IMMEDIATE;
-                CREATE TABLE versions(n INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP,
-                    actor TEXT, action TEXT, hash TEXT, body BLOB);
-                CREATE TABLE events(hash TEXT PRIMARY KEY, body BLOB);
-                CREATE TABLE used(uid TEXT PRIMARY KEY);
-            """)
+            db.executescript(TABLES)
             self._save(db, 1, "host", "create", state)
             db.commit()
         return self
@@ -154,6 +157,77 @@ class Store:
         finally:
             part.unlink(missing_ok=True)  # a half copy on a full disk
         return dest
+
+    # The friend's copy grows along: versions and events are only ever added, so it asks for
+    # what comes after its own last ones.
+
+    def blank(self):
+        """The start of a copy."""
+        with closing(self.connect()) as db:
+            db.executescript(TABLES)
+            db.commit()
+
+    def end(self):
+        """How far a copy is."""
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT n,hash FROM versions ORDER BY n DESC LIMIT 1").fetchone()
+            event = db.execute("SELECT COALESCE(MAX(rowid),0) FROM events").fetchone()[0]
+        return dict(version=row[0] if row else 0, checksum=row[1] if row else "", event=event)
+
+    @staticmethod
+    def _print(db, used):
+        """Equal in two saves only when they hold the same."""
+        return digest(
+            [
+                db.execute("SELECT n,hash FROM versions ORDER BY n").fetchall(),
+                db.execute("SELECT rowid,hash FROM events ORDER BY rowid").fetchall(),
+                used,
+            ]
+        )
+
+    def news(self, version, checksum, event):
+        """The next piece for a copy that ends there. The last piece has the fingerprint."""
+        check(type(version) is int and type(event) is int, "Malformed request")
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")  # everything below looks at the same moment
+            row = db.execute("SELECT hash FROM versions WHERE n=?", (version,)).fetchone()
+            if version and (row is None or row[0] != checksum):
+                return dict(again=True)  # the career went on from an older backup
+            room, out = PIECE, dict(versions=[], events=[])
+            for name, sql, last in (
+                ("versions", "SELECT n,at,actor,action,hash,body FROM versions WHERE n>? ORDER BY n", version),
+                ("events", "SELECT rowid,hash,body FROM events WHERE rowid>? ORDER BY rowid", event),
+            ):
+                for *rest, body in db.execute(sql, (last,)):
+                    if room <= 0:
+                        return out
+                    out[name].append([*rest, base64.b64encode(body).decode("ascii")])
+                    room -= len(body)
+            out["used"] = [u for (u,) in db.execute("SELECT uid FROM used ORDER BY uid")]
+            out["print"] = self._print(db, out["used"])
+            return out
+
+    def add(self, piece):
+        """Put a piece in this copy, completely or not at all. True when nothing is missing."""
+        versions, events = (
+            [(*rest, base64.b64decode(body, validate=True)) for *rest, body in piece[name]]
+            for name in ("versions", "events")
+        )
+        for *_, expected, body in versions + events:
+            self._decode(body, expected)
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.executemany(
+                "INSERT INTO versions(n,at,actor,action,hash,body) VALUES(?,?,?,?,?,?)", versions
+            )
+            db.executemany("INSERT INTO events(rowid,hash,body) VALUES(?,?,?)", events)
+            done = "print" in piece
+            if done:
+                db.execute("DELETE FROM used")
+                db.executemany("INSERT INTO used VALUES(?)", [(u,) for u in piece["used"]])
+                check(self._print(db, piece["used"]) == piece["print"], "The copy isn't the same")
+            db.commit()
+        return done
 
     def keep(self):
         """A backup of this moment."""

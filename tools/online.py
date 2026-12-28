@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from coop import career, meet, network  # noqa: E402
 from coop.career import Refused  # noqa: E402
+from coop.store import Store  # noqa: E402
 
 BROKEN = (OSError, EOFError)
 
@@ -64,7 +65,11 @@ def guest(key, wait):
         snap = network.request(way, "guest", key, "rename", dict(name=name), snap)
         print(f"  one change: {time.monotonic() - at:.2f} s")
     at = time.monotonic()
-    size = len(network.request(way, "guest", key, "mirror"))
+    copy = Store(Path(tempfile.mkdtemp()) / "copy.sqlite")
+    copy.blank()
+    while not copy.add(network.request(way, "guest", key, "mirror", copy.end())):
+        pass
+    size = copy.verify().path.stat().st_size
     print(f"  copy of the save, {size / 1000:.0f} kB: {time.monotonic() - at:.2f} s")
     network.request(way, "guest", key, "rename", dict(name="Done"), snap)
     way.close()

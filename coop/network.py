@@ -289,22 +289,14 @@ class Server(socketserver.ThreadingTCPServer):
         if op == "history":
             return self.store.history(payload.get("limit", 1000))
         if op == "mirror":
-            return self.mirror()
+            # So a broken host PC can't take the career along.
+            return self.store.news(payload["version"], payload["checksum"], payload["event"])
         check(
             op != "restore" or who == self.here, "Only the host can go back to an older save"
         )
         self.store.write(who, msg["career"], msg["base"], op, payload)
         self.wake()
         return self.snapshot()
-
-    def mirror(self):
-        """The whole save for the guest's PC, so a broken host PC can't take the career along."""
-        copy = self.store.path.with_name(f"mirror-{secrets.token_hex(4)}.sqlite")
-        try:
-            self.store.backup(copy)
-            return base64.b64encode(zlib.compress(copy.read_bytes(), 6)).decode("ascii")
-        finally:
-            copy.unlink(missing_ok=True)
 
 
 def open_server(folder, port=PORT, everyone=True):

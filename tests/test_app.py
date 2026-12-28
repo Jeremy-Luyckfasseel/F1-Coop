@@ -3,10 +3,11 @@
 import json
 from pathlib import Path
 import socket
+import time
 import unittest
 from unittest import mock
 
-from coop import app as app_module, career, pc
+from coop import app as app_module, career, pc, store
 from coop.career import Refused
 
 from .helpers import Broker, Folder, packets, until
@@ -558,10 +559,42 @@ class Pair(Folder):
             until(lambda: len(asked) >= 4)
             until(lambda: any("Is the disk full" in t for t in self.said(self.guest)))
             with mock.patch.object(app_module, "COPY_EVERY", 60):
+                time.sleep(1)  # the copy that is busy now
                 count = len(asked)
                 for _ in range(20):
                     link._copy()
                 self.assertLessEqual(len(asked), count + 1)
+
+    def test_a_copy_goes_on_where_it_stopped(self):
+        link = self.guest.link
+        copy = self.folder / "guest/copies" / f"{link.item['id']}.sqlite"
+        until(copy.is_file)
+        for damage in (None, b"not a save", b""):
+            with self.subTest(damage=damage):
+                if damage is not None:
+                    until(lambda: self.quiet(link))
+                    copy.write_bytes(damage)
+                    copy.with_suffix(".new").write_bytes(damage)
+                asked, request = [], link._request
+
+                def shaky(op, *rest):
+                    if op == "mirror":
+                        asked.append(rest)
+                        if len(asked) % 2:
+                            raise ConnectionError
+                    return request(op, *rest)
+
+                with mock.patch.object(link, "_request", shaky), mock.patch.object(store, "PIECE", 2000):
+                    events = self.state(self.host)["events"]
+                    self.both("simulate")
+                    self.same(lambda s: s["events"] == events + 1)
+                    link.mirrored = None
+                    until(lambda: self.quiet(link))
+                self.assertEqual(store.Store(copy).verify().end(), self.host.link.server.store.end())
+
+    @staticmethod
+    def quiet(link):
+        return link.snap and link.mirrored == link.snap["version"]
 
     def test_opening_waits_until_closing_is_done(self):
         import threading
