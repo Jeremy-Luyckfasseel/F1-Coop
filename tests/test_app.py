@@ -504,11 +504,11 @@ class Pair(Folder):
         career_id = self.host.link.item["id"]
         self.host.do("rename", dict(name="Anna"))  # after the last backup
         for _ in range(2):  # the oldest one, twice
-            self.host.do("close")
+            self.host.do("close", {})
             files = self.host.view()["careers"][0]["backups"]
             self.host.do("restore_file", dict(id=career_id, file=files[-1]["file"]))
             self.assertEqual(until(lambda: self.state(self.host))["events"], 1)
-        self.host.do("close")
+        self.host.do("close", {})
         files = [f["file"] for f in self.host.view()["careers"][0]["backups"]]
         self.assertEqual(len(files), len(set(files)))
         self.host.do("restore_file", dict(id=career_id, file=files[0]))
@@ -534,7 +534,7 @@ class Pair(Folder):
         self.playing = True
         self.assertTrue(in_use(self.guest, gone))
         self.playing = False
-        self.guest.do("close")
+        self.guest.do("close", {})
         until(lambda: not self.view(self.host)["online"]["guest"])
         self.assertFalse(in_use(self.host, gone))
 

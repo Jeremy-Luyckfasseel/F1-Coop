@@ -23,6 +23,7 @@ import time
 import traceback
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -77,6 +78,8 @@ def check_books(s, events):
     if s["phase"] == "weekend":
         tables[s["year"]] = tuple({k: v["points"] for k, v in s[t].items()} for t in ("results", "teams"))
     for year, (drivers, constructors) in tables.items():
+        if year == 2018:  # Force India's first points left the table when the team changed hands
+            teams[year].pop("sahara_force_india", 0), constructors.pop("sahara_force_india", 0)
         expect({k: v for k, v in years[year].items() if v} == {k: v for k, v in drivers.items() if v}, f"{year}: wrong driver points")
         expect({k: v for k, v in teams[year].items() if v} == {k: v for k, v in constructors.items() if v}, f"{year}: wrong team points")
     for driver, record in s["records"].items():
@@ -315,12 +318,19 @@ def full(number):
         player.play()
         took = time.monotonic() - begin
         s, save = player.snap["state"], player.store
-        check_books(s, save.history())
-        save.verify()
+        t = time.monotonic()
+        for level in range(5):
+            player.do("host", "ai", level=level)
+        click = (time.monotonic() - t) / 5
         t = time.monotonic()
         copy = save.backup(Path(folder) / "copy.sqlite")
+        with sqlite3.connect(copy) as db:
+            tables = {name: db.execute(f"SELECT COUNT(*), SUM(LENGTH(body)) / 1000 FROM {name}").fetchone() for name in ("versions", "events")}
         print(f"{s['events']} sessions and {player.snap['version']} saves in {took:.0f} s; save {save.path.stat().st_size / 1e6:.1f} MB, "
-              f"copy {copy.stat().st_size / 1e6:.1f} MB in {time.monotonic() - t:.2f} s")
+              f"copy {copy.stat().st_size / 1e6:.1f} MB in {time.monotonic() - t:.2f} s, {len(zlib.compress(copy.read_bytes(), 6)) / 1e6:.1f} MB packed; "
+              f"a click {click:.2f} s; what is in it:", tables)
+        check_books(s, save.history())
+        save.verify()
 
 
 # ---------------------------------------------------------------- two real apps
@@ -384,9 +394,10 @@ class Side:
 
 def app(home, port, broker, relay):
     """The real program, without a desktop, a game or the internet."""
-    from coop import __main__ as main, meet, pc
+    from coop import __main__ as main, app as app_module, meet, pc
 
     home = Path(home)
+    app_module.JUST_COUNTED = 0  # here two races can follow each other within seconds
     meet.NTFY, meet.STUN, meet.MQTT, meet.secure = None, (), ("127.0.0.1", int(broker)), lambda raw, host: raw
     if relay == "1":  # routers that never let the two through
         meet.Udp.punch = lambda *args: None
@@ -572,7 +583,7 @@ def pair(number, seconds):
 ROBOT = r"""
 const [dice, pick, text] = arguments;
 const root = [...document.querySelectorAll('dialog[open]')].pop() || document.body;
-const never = /^(Quit|Remove|Host it here|Continue from here|Try my router|Keep it on top of the game|Go back|Close the small board)$/;
+const never = /^(Quit|Start career|Join career|Remove|Host it here|Continue from here|Try my router|Keep it on top of the game|Go back|Close the small board)$/;
 const rare = /^(Close career|Turn on|Back to the normal way|Leave out this weekend|Take it back|Restart|Go back to this|Start F1 25)/;
 const all = [...root.querySelectorAll('button, summary, input, select')].filter((e) => !e.disabled && e.getClientRects().length
   && !never.test(e.textContent.trim()) && !(e.tagName === 'BUTTON' && rare.test(e.textContent.trim()) && dice > 0.12));
