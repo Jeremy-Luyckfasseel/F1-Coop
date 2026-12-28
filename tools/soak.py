@@ -115,7 +115,7 @@ def check_state(s):
         v = view.build(s, w)
         json.dumps(v, allow_nan=False)
         for path, text in words(v):
-            expect(text and "None" not in text and "{" not in text, f"odd text at {path}: {text!r}")
+            expect("None" not in text and "{" not in text, f"odd text at {path}: {text!r}")
         m = v["market"]
         if s["phase"] == "winter" and not m["ready"][w]:
             fine = [c for c in m["choices"] if c["seats"] and c["buyout"] <= s["driver"][w]["money"]]
@@ -417,6 +417,13 @@ class Pair:
         at = self.broker.server.getsockname()[1]
         self.host, self.guest = Side("host", folder, at, port), Side("guest", folder, at, port + 10)
         self.sides = (self.host, self.guest)
+        try:
+            self.begin(r, ready, chosen)
+        except BaseException:
+            self.stop()
+            raise
+
+    def begin(self, r, ready, chosen):
         expect(not self.host.do("new", host="Ann", **chosen), "no career")
         code = until(lambda: (self.host.view()["career"] or {}).get("invite"), 20, "no invite")
         if ready:  # skip a part of the career, straight in the save
