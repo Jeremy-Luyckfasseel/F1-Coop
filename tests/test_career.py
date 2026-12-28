@@ -411,6 +411,84 @@ class Contracts(unittest.TestCase):
         self.assertEqual(career.running_deal(s, "host")["team"], last)
         self.assertIsNone(career.running_deal(s, "guest"))
 
+    def season(self, places, **options):
+        """A 2016 season at Mercedes where the host finishes this many places off the goal."""
+        s = start(2016, **options)
+        apply(s, "host", "seat", dict(team="mercedes", slot=0))
+        s["deals"]["host"]["until"] = 2018
+        s["form"]["host"] = [21, 21 * places]
+        s["round"], s["events"] = 21, 1
+        both(s, "skip")
+        self.assertEqual(s["phase"], "winter")
+        return s
+
+    def test_a_team_drops_a_driver_who_stays_far_below_the_goal(self):
+        s = self.season(-3)
+        self.assertIsNone(career.running_deal(s, "host"))
+        self.assertNotIn("mercedes", s["offers"]["host"])
+        self.assertTrue(s["offers"]["host"])  # there is always another seat
+        self.assertTrue(any("drops Ann" in n["text"] for n in s["news"]))
+        with self.assertRaisesRegex(Refused, "hasn't made you an offer"):
+            apply(s, "host", "sign", dict(team="mercedes", slot=0, years=1))
+        with self.assertRaisesRegex(Refused, "still needs a contract"):
+            career.begin_next(s)
+        for places, options in ((-2, {}), (1, {}), (-6, dict(contracts="free"))):
+            with self.subTest(places=places, options=options):
+                self.assertEqual(career.running_deal(self.season(places, **options), "host")["team"], "mercedes")
+
+    def test_a_warning_comes_first_and_a_better_end_saves_the_seat(self):
+        s = start(2016)
+        s["form"]["host"] = [10, -40]
+        while not s["offers"]:
+            both(s, "skip")
+        self.assertTrue(any("warns Ann" in n["text"] for n in s["news"]))
+        self.assertNotIn("williams", s["offers"]["host"])
+        s["form"]["host"] = [20, -20]
+        while s["phase"] == "weekend":
+            both(s, "skip")
+        self.assertFalse(s["deals"]["host"].get("dropped"))
+
+    def test_an_older_offer_from_your_team_waits_while_you_are_at_risk(self):
+        from coop import view
+
+        s = start(2016)
+        while not s["offers"]:
+            both(s, "skip")
+        s["offers"]["host"]["williams"] = dict(salary=1.0, patience=3, agreed=False)
+        s["form"]["host"] = [14, -42]
+        with self.assertRaisesRegex(Refused, "won't renew"):
+            apply(s, "host", "sign", dict(team="williams", slot=0, years=3))
+        self.assertTrue(view.build(s, "host")["driver"]["host"]["at_risk"])
+        s["options"]["last"] = 2016  # nobody is dropped after the very last season
+        self.assertFalse(view.build(s, "host")["driver"]["host"]["at_risk"])
+        s["options"]["last"], s["form"]["host"] = 2026, [15, -15]
+        apply(s, "host", "sign", dict(team="williams", slot=0, years=3))
+
+    def test_results_count_towards_the_teams_judgement(self):
+        s = start(2016)
+        while s["round"] < 7:
+            both(s, "simulate")
+        self.assertEqual(s["form"]["host"][0], 6)
+        self.assertIsNotNone(career.average(s, "host"))
+        del s["form"]  # a career from an older version
+        self.assertIsNone(career.average(s, "host"))
+        while s["round"] < 8:
+            both(s, "simulate")
+        self.assertEqual(s["form"]["guest"][0], 1)
+
+    def test_you_can_always_join_your_friend(self):
+        for year in range(2016, 2026):
+            s = self.winter(year)
+            s["driver"]["host"]["acclaim"], s["driver"]["guest"]["acclaim"] = 100.0, 0.0
+            s["offers"] = {}
+            career.open_window(s)
+            best = career.ranking(s, year + 1)[0]
+            self.assertNotIn(best, s["offers"]["guest"])
+            apply(s, "host", "sign", dict(team=best, slot=1, years=2))
+            apply(s, "guest", "sign", dict(team=best, slot=0, years=1))
+            both(s, "begin")
+            self.assertEqual(s["seats"], {"host": [best, 1], "guest": [best, 0]})
+
     def test_leaving_early_costs_money(self):
         s = self.winter()
         s["deals"]["host"]["until"] = 2018

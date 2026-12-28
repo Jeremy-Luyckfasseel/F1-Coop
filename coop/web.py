@@ -105,6 +105,17 @@ class Page(BaseHTTPRequestHandler):
                 return
             self.server.last_seen = time.monotonic()
             self.reply(view)
+        elif path == "/api/live":
+            if not self.allowed(True):
+                return
+            # The answer waits a moment, so the page needs no timer. Browsers slow those down
+            # in a window behind the game.
+            self.server.last_seen = time.monotonic()
+            link = self.server.app.link
+            board = link and link.board()
+            time.sleep(1 if board else 3)
+            link = self.server.app.link
+            self.reply({"board": link and link.board()})
         elif path == "/api/season" and query.isdecimal():
             if self.allowed(True):
                 try:

@@ -7,7 +7,7 @@ import unittest
 from coop import career, live, pc
 from coop.career import Refused
 
-from .helpers import both, packets, until
+from .helpers import both, lap_packet, packets, until
 
 REAL = Path(__file__).parent / "packets"
 
@@ -171,6 +171,72 @@ class Matching(unittest.TestCase):
         self.assertTrue(live.same_driver("Kimi Räikkönen", "RÄIKKÖNEN"))
         self.assertFalse(live.same_driver("Kevin Magnussen", "RUSSELL"))
         self.assertFalse(live.same_driver("Kevin Magnussen", ""))
+
+
+class LiveBoard(unittest.TestCase):
+    def board(self, s, who, order, **options):
+        listener = live.Listener(print, 0)
+        self.addCleanup(listener.stop)
+        session, cars, _ = packets(s, who, uid=9, **options)
+        for data in (session, cars, lap_packet(s, who, order, 9, options.pop("status", None))):
+            self.assertEqual(live.header(data)[2], 9)
+            listener.reader.feed(data)
+        return listener, listener.board(s, who)
+
+    def test_the_years_own_drivers_while_driving(self):
+        for year in career.seasons.YEARS:
+            s = career.new(first=year)
+            s["seats"] = {"host": ["ferrari", 1], "guest": ["haas", 0]}
+            both(s, "simulate")
+            order = ["guest", *(d for d in career.grid(s) if d != "guest")]
+            _, seen = self.board(s, "host", order, stock=True)
+            with self.subTest(year=year):
+                self.assertEqual(seen["cars"][0]["driver"], "guest")
+                self.assertEqual({c["driver"] for c in seen["cars"]}, set(career.grid(s)))
+                self.assertEqual(seen["cars"][1]["gap_ms"], 1500)
+                if year == 2018:
+                    self.assertFalse([c for c in seen["cars"] if "Bortoleto" in c["driver"]])
+                    self.assertIn("Madeup", seen["cars"][5]["shown"])
+
+    def test_the_board_and_the_result_name_the_same_drivers(self):
+        s = career.new(first=2018)
+        both(s, "simulate")
+        order = sorted(career.grid(s))
+        _, seen = self.board(s, "host", order, stock=True)
+        rows, _ = match(s, "host", order=order, stock=True)
+        self.assertEqual([c["driver"] for c in seen["cars"]], [r["driver"] for r in rows])
+
+    def test_laps_down_come_from_the_distance(self):
+        s = career.new(first=2018)
+        both(s, "simulate")
+        order = sorted(career.grid(s))
+        listener, seen = self.board(s, "host", order, stock=True)
+        self.assertEqual({c["down"] for c in seen["cars"]}, {0})
+        far = {order[0]: 52_500, order[-1]: 46_000, order[-2]: 31_000}
+        listener.reader.feed(lap_packet(s, "host", order, 9, far=dict.fromkeys(order, 50_000) | far))
+        down = [c["down"] for c in listener.board(s, "host")["cars"]]
+        self.assertEqual((down[1], down[-1], down[-2]), (0, 1, 4))
+
+    def test_the_board_matches_the_result_for_cars_of_the_wrong_team(self):
+        s = career.new(first=2018)
+        s["seats"] = {"host": ["ferrari", 0], "guest": ["haas", 0]}
+        both(s, "simulate")
+        numbers = {t: n for n, (y, t) in live.GAME_TEAMS.items() if y == 2025}
+        teams = {"host": numbers["williams"], "guest": numbers["mclaren"], "Lewis Hamilton": numbers["ferrari"], "Max Verstappen": numbers["ferrari"]}
+        for order in (sorted(career.grid(s)), sorted(career.grid(s), reverse=True)):
+            _, seen = self.board(s, "host", order, stock=True, teams=teams)
+            rows, notes = match(s, "host", order=order, stock=True, teams=teams)
+            self.assertTrue(notes)
+            self.assertEqual([c["driver"] for c in seen["cars"]], [r["driver"] for r in rows])
+
+    def test_the_board_goes_away(self):
+        s = career.new(first=2018)
+        listener, seen = self.board(s, "host", ["host"], stock=True)
+        self.assertTrue(seen)
+        listener.reader.laps = (listener.reader.laps[0] - 60, listener.reader.laps[1])
+        self.assertIsNone(listener.board(s, "host"))
+        self.assertIsNone(self.board(s, "host", ["host"], track=99)[1])
+        self.assertIsNone(live.Listener.board(listener, s | dict(phase="winter"), "host"))
 
 
 class Listening(unittest.TestCase):

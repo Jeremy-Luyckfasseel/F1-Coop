@@ -120,5 +120,10 @@ dialog::backdrop { background: #04130ecc; }
 .toast { background: #f1f5ec; color: #10281f; padding: 11px 15px; border-radius: 4px; font-weight: 500; }
 .toast.error { background: var(--stop); color: #fff; }
 
+/* the small live board above the game */
+body.float { background: var(--board); font: 600 15px/1.2 var(--sign); overflow: auto; }
+body.float td { border-color: #232323; padding: 4px 8px; }
+body.float p { padding: 14px; }
+
 @media (max-width: 960px) { .race, .two { grid-template-columns: minmax(0, 1fr); } main, header#top { padding-inline: 16px; } nav#tabs { padding-inline: 8px; } .ask { padding-inline: 16px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

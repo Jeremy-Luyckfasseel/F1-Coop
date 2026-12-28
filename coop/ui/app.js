@@ -230,7 +230,7 @@ function home() {
         h("div", { class: "two" }, field("n-first", "First season", { tag: "select", start: "2016", kids: options(years) }),
           field("n-last", "Last season", { tag: "select", start: "2026", kids: options(years) })),
         field("n-contracts", "Contracts", { tag: "select", start: "real",
-          kids: options([["real", "Teams make offers, you negotiate"], ["free", "Pick any team every year"]]) }),
+          kids: options([["real", "Teams make offers and can drop you"], ["free", "Pick any team every year"]]) }),
         h("div", {}, button("Start career", () => run("new", { name: read("n-name", "Our career"), host: read("n-host", V.name),
           first: +read("n-first", 2016), last: +read("n-last", 2026), contracts: read("n-contracts", "real") }), "main"))),
       h("section", { class: "panel stack" }, h("h2", {}, "Join your friend"),
@@ -318,7 +318,7 @@ function race() {
   return h("div", { class: "race" },
     h("div", { class: "stack wide" }, board(), C.error && !C.connected && p(C.error),
       S.phase === "winter" ? winter() : S.phase === "finished" ? theEnd() :
-        [C.role === "host" && !C.online[S.friend] && invite(), S.choose_seats && seats(), circuit(), checks(), results()], latest()),
+        [C.role === "host" && !C.online[S.friend] && invite(), S.choose_seats && seats(), circuit(), checks(), liveBox(), results()], latest()),
     h("aside", { class: "stack wide" }, h("section", { class: "stack" }, h("h2", {}, "Drivers"), S.drivers.length ? driverTable(true) : p("No results yet this season.", "soft")),
       S.news.length > 0 && h("section", { class: "stack" }, h("h2", {}, "News"), S.news.slice(0, 5).map((n) => p(n.text, "soft")))));
 }
@@ -392,13 +392,61 @@ function checks() {
     on && friend.running ? `${name} has it running` : null, !pc.running && button(swofty ? "Open Swofty Launcher" : "Start F1 25", () => run("start_game"))));
   return h("section", { class: "stack" }, h("h2", {}, "Before you start"), h("ul", { class: "checks" }, list), !swofty && level(), setup());
 }
+// The running order with that year's drivers, also in a small window that stays above the game.
+function liveBox() {
+  const float = "documentPictureInPicture" in window;
+  return h("section", { class: "stack" }, h("h2", {}, "Live board"),
+    p(`While you drive, this shows who is where with the real ${S.year} drivers. The game itself keeps its own names on screen.`, "soft"),
+    float && h("div", { class: "row" }, button(ui.float ? "Close the small board" : "Keep it on top of the game", floatBoard, ui.float ? "" : "main"),
+      p("Set F1 25 to windowed fullscreen for this. Its own list can go off in the on-screen display settings.", "soft")),
+    h("div", { id: "live" }, liveTable(false)));
+}
+function liveTable(small) {
+  const b = ui.live;
+  if (!b) return p("Waiting for the game. It fills in when you're on track.", "soft");
+  const first = b.cars[0], behind = (c) => c.out ? "Out" : c.pit ? "Pit" : !b.race ? lap(c.last_ms) : c === first ? `Lap ${Math.min(b.lap, b.laps || b.lap)}${b.laps ? `/${b.laps}` : ""}`
+    : c.down ? `+${plural(c.down, "lap")}` : c.gap_ms ? `+${(c.gap_ms / 1000).toFixed(1)}` : "";
+  return h("table", {}, !small && h("thead", {}, h("tr", {}, h("th", {}, "Pos"), h("th", {}, "Driver"), h("th", {}, "Team"), h("th", {}, "Name in the game"), h("th", { class: "r" }, b.race ? "Gap" : "Last lap"))),
+    h("tbody", {}, b.cars.map((c) => h("tr", { class: c.driver === "host" || c.driver === "guest" ? c.driver : "" }, h("td", { class: "pos" }, c.position),
+      h("td", {}, small && c.name.includes(" ") ? c.name.slice(c.name.indexOf(" ") + 1) : c.name), !small && [h("td", {}, c.team), h("td", { class: "soft" }, c.shown)], h("td", { class: "r" }, behind(c))))));
+}
+function drawLive() {
+  if ($("live")) $("live").replaceChildren(liveTable(false));
+  if (ui.float) ui.float.document.body.replaceChildren(liveTable(true));
+}
+async function floatBoard() {
+  if (ui.float) { ui.float.close(); return; }
+  try {
+    const w = await documentPictureInPicture.requestWindow({ width: 280, height: 700 });
+    w.document.head.append(h("link", { rel: "stylesheet", href: location.origin + "/style.css" }));
+    w.document.body.className = "float";
+    w.addEventListener("pagehide", () => { ui.float = null; draw(); });
+    ui.float = w;
+  } catch { toast("This browser can't keep a window on top. Open F1 Co-op in Edge or Chrome", "error"); }
+  draw();
+  drawLive();
+}
+async function watchLive() {
+  for (;;) {
+    try {
+      const reply = await fetch("/api/live", { headers: { "X-Coop": TOKEN } });
+      if (!reply.ok) throw new Error("not allowed");
+      const next = (await reply.json()).board || null;
+      if (!same(next, ui.live)) { ui.live = next; drawLive(); }
+    } catch {
+      if (ui.live) { ui.live = null; drawLive(); } // old positions would look live
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+}
 function level() {
   const usual = read("r-ai", S.ai.usual === null ? "" : String(S.ai.usual)), shift = S.ai.level - S.ai.usual;
-  return h("div", { class: "stack" }, S.ai.level !== null && p(`Set the AI level to ${S.ai.level} for this round.`),
+  return h("details", { open: S.ai.level !== null }, h("summary", {}, S.ai.level === null ? "AI level that fits your upgrades (optional)" : `AI level for this round: ${S.ai.level}`), h("div", { class: "stack" },
+    p("You set the AI level in the game, as always. This only works out a number for you.", "soft"), S.ai.level !== null && p(`Set the AI level to ${S.ai.level} for this round.`),
     S.ai.level !== null && p(shift ? `That is ${Math.abs(shift)} ${shift < 0 ? "below" : "above"} your usual level, because your ${S.seats.host.team === S.seats.guest.team ? "car is" : "cars together are"} ${shift < 0 ? "better" : "worse"} against the field than the ones you drive in the game. Upgrades lower it. It's an estimate.`
       : "Your upgrades lower it as they arrive. It's an estimate.", "soft"),
     h("div", { class: "row", style: "align-items:end" }, h("div", { style: "width:190px" }, field("r-ai", "Your usual AI level", { type: "number", min: "0", max: "110", start: S.ai.usual === null ? "" : String(S.ai.usual) })),
-      button(S.ai.usual === null ? "Work out the level" : "Change", () => run("ai", { level: usual === "" ? null : +usual }, () => { delete ui.draft["r-ai"]; }), S.ai.usual === null ? "main" : "")));
+      button(S.ai.usual === null ? "Work out the level" : "Change", () => run("ai", { level: usual === "" ? null : +usual }, () => { delete ui.draft["r-ai"]; }), S.ai.usual === null ? "main" : ""))));
 }
 function setup() {
   const left = S.sessions.slice(S.index).map(kindName).join(", then ").toLowerCase();
@@ -410,7 +458,7 @@ function setup() {
     "Meet in a race room in the launcher. One of you needs its paid Supporter access for that.",
   ];
   if (S.cars === "game" && S.car_year !== S.year) steps.push(`The ${S.car_year} cars stand in for ${S.year}. Every car counts for the team it became: ${heirs()}`);
-  if (S.cars === "game") steps.push("The game may give the AI made-up names. That's fine: F1 Co-op goes by the team.");
+  if (S.cars === "game") steps.push(`The game shows its own driver names. F1 Co-op goes by the team, so points and tables have the real ${S.year} drivers. The live board shows them while you drive.`);
   steps.push(`Circuit: ${S.substitute === null ? S.venue : track(S.substitute)}. Sessions: ${left}.`,
     ["host", "guest"].map((w) => `${S.players[w]} takes ${S.cars === "game" ? (/^[AE]/.test(carOf(S.seats[w])) ? "an " : "a ") + carOf(S.seats[w]) : "the " + S.seats[w].team_name}, for ${S.seats[w].instead_of}${S.cars === "game" && carOf(S.seats[w]) !== S.seats[w].team_name ? `'s ${S.seats[w].team_name} seat` : ""}.`).join(" "),
     "Drive to the flag and wait for the results screen. The result comes in here on its own.");
@@ -529,7 +577,9 @@ function onCars() {
 function contracts() {
   const m = S.market;
   const card = (w) => { const d = S.driver[w], r = d.record; return h("section", { class: "panel stack" }, h("h2", { class: w }, S.players[w]),
-    p(`${S.seats[w].team_name} until ${d.deal.until}, ${money(d.deal.salary)} a year`),
+    p(d.deal.dropped ? `${S.seats[w].team_name} ended the contract` : `${S.seats[w].team_name} until ${d.deal.until}, ${money(d.deal.salary)} a year`),
+    d.average !== null && p(`${Math.abs(d.average) < 0.05 ? "Exactly on the team's goal" : `${Math.abs(d.average).toFixed(1)} places ${d.average > 0 ? "better" : "worse"} than the team's goal`} on average this season`),
+    d.at_risk && S.phase === "weekend" && p(`${S.seats[w].team_name} will drop ${S.players[w]} after the last race if it stays more than 2 places worse.`),
     h("div", {}, `Reputation ${Math.round(d.acclaim)} of 100`, h("div", { class: "meter" }, h("i", { class: w, style: `width:${d.acclaim}%` }))),
     p(`${money(d.money)} earned${r ? `. ${plural(r.wins, "win")}, ${plural(r.podiums, "podium")}, ${plural(r.titles, "title")} from ${plural(r.starts, "start")}` : ""}`, "soft"),
     m && m.signed[w] && p(`Signed for ${m.year}: ${m.signed[w].name} until ${m.signed[w].until}, ${money(m.signed[w].salary)} a year`)); };
@@ -542,6 +592,8 @@ function contracts() {
 function offers(m) {
   const free = S.options.contracts === "free";
   return h("section", { class: "stack" }, h("h2", {}, `Your offers for ${m.year}`),
+    S.driver[S.me].deal.dropped && p(`${S.seats[S.me].team_name} doesn't want you back. Pick one of these teams.`),
+    !free && p("Sign for 1 year to choose again next season. When your friend has a team for next year, that team also talks to you, unless it dropped you or your talks broke down.", "soft"),
     m.keep && p(`Your contract with ${m.keep.name} runs until ${m.keep.until}. Do nothing to stay.`),
     !m.choices.length && p("No offers right now. More teams call after the last race."),
     h("ul", { class: "rows" }, m.choices.map((c) => {
@@ -642,3 +694,4 @@ const ACTS = { create: "career started", report: "result sent", accept: "result 
 
 draw();
 follow();
+watchLive();

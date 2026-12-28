@@ -31,6 +31,8 @@ DEPARTMENTS = {
     "durability": dict(name="Durability", gain=0.0, cost=200, step=60, rounds=1),
 }
 MAX_LEVEL = 8
+PATIENCE = 2.0  # places behind the team's goal, on average, before a team drops its driver
+FEW_RACES = 5  # too few races to judge anyone on
 PERCENT_PER_AI = 0.12  # lap time per point of AI level, F1Laps' estimate for the 2026 cars
 FAIL_CHANCE = 0.12
 NEW_RULES = (2017, 2022, 2026)  # big regulation changes wipe more of last year's work
@@ -176,6 +178,7 @@ def begin_year(s, year):
         walked=[],  # [player, team] talks that broke down; they don't start again this year
         next={},
         duel=dict(qualifying=[0, 0], race=[0, 0]),
+        form={w: [0, 0] for w in PLAYERS},  # races, and places ahead of the goal in total
         dev={},
     )
     keep = 1 / 6 if year in NEW_RULES else 1 / 3
@@ -579,6 +582,8 @@ def earn(s, place):
         s["dev"][team]["points"] += max(
             0, min(200, 60 + 20 * ahead + 4 * int(row["points"]))
         )
+        form = s.setdefault("form", {w: [0, 0] for w in PLAYERS})
+        form[who] = [form[who][0] + 1, form[who][1] + max(-6, ahead)]
         change = max(-3.0, min(4.0, 0.6 * ahead)) + (1.5 if row["position"] == 1 else 0)
         me = s["driver"][who]
         me["acclaim"] = round(max(0.0, min(100.0, me["acclaim"] + change)), 2)
@@ -625,6 +630,7 @@ def close_year(s):
         return
     s["phase"] = "winter"
     reset_attempt(s)
+    judge_drivers(s)
     open_window(s)
 
 
@@ -698,10 +704,56 @@ def wanted(s, year, team):
     return 85 * (1 - order.index(team) / (len(order) - 1))
 
 
+def average(s, who):
+    """Places ahead of the team's goal per race this season, or None after too few races."""
+    races, total = s.get("form", {}).get(who, (0, 0))
+    return total / races if races >= FEW_RACES else None
+
+
+def at_risk(s, who):
+    """This player's results are bad enough for the team to look for someone else."""
+    score = average(s, who)
+    return s["options"]["contracts"] == "real" and score is not None and score < -PATIENCE
+
+
+def judge_drivers(s):
+    """After the last race a team ends the contract of a player who stayed far below its goal."""
+    if s["year"] >= s["options"]["last"]:
+        return
+    for who in PLAYERS:
+        team = s["seats"][who][0]
+        if not at_risk(s, who) or who in s["next"]:
+            continue  # a new contract from the summer stands
+        s["deals"][who]["dropped"] = True
+        s["walked"].append([who, team])
+        s["offers"].get(who, {}).pop(team, None)
+        name = team_name(s["year"], team)
+        say(s, f"{name} drops {s['players'][who]} after a season far below the team's goal.")
+
+
+def friends_team(s, who):
+    """You can always join your friend: the team they drive for next year talks to you too."""
+    mate = s["next"].get(other(who)) or running_deal(s, other(who))
+    if not mate or who not in s["offers"] or who in s["next"]:
+        return
+    team, year = mate["team"], s["year"] + 1
+    if team in s["offers"][who] or [who, team] in s["walked"]:
+        return
+    if team == s["seats"][who][0] and at_risk(s, who):
+        return
+    s["offers"][who][team] = dict(
+        salary=salary_for(s, year, team, s["driver"][who]["acclaim"]),
+        patience=3,
+        agreed=False,
+    )
+
+
 def running_deal(s, who):
     """A contract that carries on next year, if the team still exists."""
     deal = s["deals"][who]
     year = s["year"] + 1
+    if deal.get("dropped"):
+        return None
     if deal["until"] >= year and deal["team"] in seasons.lineup(year, 1):
         return deal
     return None
@@ -725,6 +777,8 @@ def open_window(s):
         for team in order:
             if team in offers or [who, team] in s["walked"]:
                 continue
+            if team == s["seats"][who][0] and at_risk(s, who):
+                continue
             r = rng(s, "offer", who, year, team, s["phase"])
             need = wanted(s, year, team) + r.uniform(-6, 6)
             if team == s["seats"][who][0]:
@@ -737,6 +791,11 @@ def open_window(s):
                 agreed=False,
             )
         s["offers"][who] = offers
+    for who in PLAYERS:
+        friends_team(s, who)
+        if s["phase"] == "weekend" and at_risk(s, who):
+            name = team_name(s["year"], s["seats"][who][0])
+            say(s, f"{name} warns {s['players'][who]}: get closer to the team's goal or lose the seat.")
     say(s, f"The {year} driver market is open. Check your offers.")
 
 
@@ -789,6 +848,10 @@ def sign(s, who, team, slot, years):
     if s["options"]["contracts"] == "real":
         offer = s["offers"].get(who, {}).get(team)
         check(offer is not None, "That team hasn't made you an offer")
+        check(
+            team != s["seats"][who][0] or not at_risk(s, who),
+            "Your team won't renew while your results are this far below its goal",
+        )
         salary = offer["salary"]
         current_deal = running_deal(s, who)
         if current_deal and team != current_deal["team"]:
@@ -805,6 +868,7 @@ def sign(s, who, team, slot, years):
         s,
         f"{s['players'][who]} signs for {team_name(year, team)} until {year + years - 1}.",
     )
+    friends_team(s, other(who))
 
 
 def begin_next(s):

@@ -76,6 +76,7 @@ def packets(s, me, order=None, uid=None, track=None, kind=None, laps=50, ai=(), 
         return live.HEADER.pack(2026, 25, 1, 0, 1, number, uid, 0, 0, 0, cars.index(me), 255)
 
     body = bytearray(live.SIZES[2026][1] - live.HEADER.size)
+    body[4:6] = (5000).to_bytes(2, "little")
     body[3], body[6], body[7] = laps, code, ctx["track"] if track is None else track
     weekend = {15: [8, 15], 16: [8, 15, 16]}.get(code, [code])
     if ctx["session"] == "sprint":
@@ -106,6 +107,19 @@ def packets(s, me, order=None, uid=None, track=None, kind=None, laps=50, ai=(), 
     cars_packet = head(4) + bytes([len(cars)]) + entries + live.CAR[2026].pack(1, 0, 0, 65535, 0, 0, 0, b"") * pad
     result = head(8) + bytes([len(cars)]) + finish + bytes(live.RESULT.size) * pad
     return [head(1) + bytes(body), cars_packet, result]
+
+
+def lap_packet(s, who, order, uid, status=None, lap=3, far=None):
+    """The packet with everyone's place on track, matching packets()."""
+    cars = list(career.grid(s))
+    order = [*order, *[d for d in cars if d not in order]]
+    out = b""
+    for d in cars:
+        place = order.index(d)
+        out += live.LAP.pack(81_000 + place, 0, 0, place * 1500 % 60_000, place * 1500 // 60_000, (far or {}).get(d, 20_000 - 60 * place),
+                             place + 1, lap, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (status or {}).get(d, 2))
+    out += bytes(live.LAP.size) * (24 - len(cars)) + bytes(2)
+    return live.HEADER.pack(2026, 25, 1, 0, 1, 2, uid, 0, 0, 0, cars.index(who), 255) + out
 
 
 def until(test, seconds=10, why="it didn't happen in time"):

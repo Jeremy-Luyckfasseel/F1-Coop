@@ -192,6 +192,10 @@ def build(s, me):
                 s["driver"][w],
                 deal=dict(s["deals"][w], team_name=teams.get(s["deals"][w]["team"], {}).get("name")),
                 record=s["records"].get(w),
+                average=career.average(s, w),
+                at_risk=career.at_risk(s, w)
+                and year < s["options"]["last"]
+                and w not in s["next"],
             )
             for w in PLAYERS
         },

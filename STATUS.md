@@ -1,15 +1,16 @@
 # What is tested
 
-Version 1.1.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308) and Swofty Launcher 1.13.24.
+Version 1.2.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308) and Swofty Launcher 1.13.24.
 
 **No race has been driven with F1 Co-op yet, and it hasn't run on two PCs.** Treat it as ready for a first evening together, not as proven.
 
 ## Checked by itself
 
-`python -m tests` runs 166 tests. They cover:
+`python -m tests` runs 177 tests. They cover:
 
 - the full career from 2016 to 2026: 237 rounds, 528 sessions, both players changing teams on the way
-- points, sprints and countback of each year, contracts, upgrades, undo
+- points, sprints and countback of each year, contracts, being dropped by a team, joining your friend's team, upgrades, undo
+- the live board: every year's own drivers, and the same ones as in the result
 - results read from telemetry for every year, with that year's own cars and with the game's cars standing in. The packets are made up from the grids, plus three really recorded ones
 - two complete copies of the app on one PC: joining, results that match, differ or arrive late, restarts, the host or the friend dropping out, the friend taking over from their copy and the old host joining again
 - results that still wait for a click, a closed app, a full disk or qualifying to be agreed first
@@ -21,6 +22,7 @@ Version 1.1.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308)
 
 | What | Result |
 |---|---|
+| The live board above other windows | Works in Edge with made-up race data. Never tried above the real game |
 | The zip in an empty folder, with its own Python | Starts, saves, stops. All tests pass |
 | Upgrades on the 2026 cars | Swofty Launcher built them outside the game folder. Ferrari went from 771 to 779 kg, Aston Martin from 802 to 810. The game folder was the same before and after |
 | Starting, closing and restarting the real game | Works twice in a row, with the anti-cheat on, from the menus. Closing took 24 and 15 seconds, starting about 45 seconds, or two minutes when Steam still had to start. The telemetry setting was turned on and then put back exactly as it was. Never tried in the middle of a race |
@@ -35,11 +37,12 @@ Version 1.1.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308)
 
 F1 Co-op recognises the stand-in cars by the team numbers in the game's telemetry. Those come from two open-source telemetry readers, and only a real lobby can confirm them. If a number is missing, the result waits for a click. If two were swapped, F1 Co-op wouldn't notice, so compare the first result with the game's.
 
-Also open: the connection between your homes, the friend's copy from the EA app instead of Steam, and what the game keeps of a Two Player Career when both close it in the middle of a race.
+Also open: the connection between your homes, and what the game keeps of a Two Player Career when both close it in the middle of a race.
 
 ## Known limits
 
 - The Restart race button closes and starts the game. F1 25 has no known way to restart a race for two players from inside, and the career here never loads or changes the game's own career.
+- The game keeps its own driver names on screen. Only F1 Co-op and its live board show the drivers of the year.
 - The game's cars don't change with your upgrades or with the year. Only the suggested AI level does. Upgrades on the cars themselves work for 2025 and 2026 alone, through Swofty Launcher.
 - Racing the real 2016 to 2024 cars together isn't possible for free with today's version of the game.
 - What an upgrade is worth, on paper and in kilograms or AI level, is an estimate.

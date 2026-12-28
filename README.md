@@ -8,7 +8,7 @@ An F1 career for two friends on two PCs, from 2016 to 2026, driven in F1 25. You
 
 Do this on both PCs, with the same zip.
 
-1. Unzip `F1-Coop-1.1.0.zip` anywhere and open **F1 Co-op.cmd**. Windows may ask about the network the first time. Allow it, or your friend can't connect.
+1. Unzip `F1-Coop-1.2.0.zip` anywhere and open **F1 Co-op.cmd**. Windows may ask about the network the first time. Allow it, or your friend can't connect.
 2. Not in the same house? Install [Tailscale](https://tailscale.com/download) (free) and sign in, each with your own account. On the host's PC, open the [machine list](https://login.tailscale.com/admin/machines), choose **Share** next to that PC and send the link to your friend.
 3. One of you starts a career and sends the invite code. The other pastes it under **Join your friend**.
 4. Close F1 25 and choose **Turn on telemetry** on the Race weekend page. That's how F1 Co-op reads your results. In Settings you can restore the game's own setting.
@@ -23,6 +23,13 @@ Do this on both PCs, with the same zip.
 
 Some circuits aren't in F1 25, such as Sochi and Sepang. Agree on another circuit, simulate the weekend or leave it out.
 
+## Contracts
+
+Before the first qualifying you both pick any seat: the same team or different ones. After that it depends on what you chose when you started the career.
+
+- **Teams make offers and can drop you.** Around the summer break, teams offer you a contract for next year of 1, 2 or 3 seasons. With 1 year you choose again every season. When your friend has a team, that team also talks to you, so you can drive together. If you finish more than 2 places below the team's goal on average, the team drops you after the last race. The Contracts page warns you while you're at risk. Then you pick another team that wants you. There is always at least one. Leaving a longer contract early costs money.
+- **Pick any team every year.** You both choose freely before each season and can't be dropped.
+
 ## The cars of each year
 
 | Years | In the game |
@@ -33,9 +40,11 @@ Some circuits aren't in F1 25, such as Sochi and Sepang. Agree on another circui
 
 2016 and 2026 need the 2026 Season Pack on both PCs.
 
-This is free and uses the unchanged game: you meet in a private lobby with AI. The calendar, drivers, points, contracts and pace order in F1 Co-op are those of the real year. The cars you see on track aren't.
+This is free and uses the unchanged game: you meet in a private lobby with AI. The calendar, drivers, points and pace order in F1 Co-op are those of the real year. The cars you see on track aren't.
 
-**Upgrades** change your team's pace in F1 Co-op: simulated sessions, team goals and offers. The game's own cars never change, so for real races F1 Co-op suggests an AI level each round. Fill in the level you usually race at. A better car means slower AI, a worse car means faster AI. It's an estimate.
+**The drivers.** The game puts its own names on the AI cars, and nothing free changes that in a shared lobby. F1 Co-op gives every car the driver of that year, so results, tables and news have the 2018 drivers in 2018. While you drive, the **Live board** on the Race weekend page shows them too. **Keep it on top of the game** puts it in a small window above F1 25. For that, set the game to windowed fullscreen, and turn off the game's own list in its on-screen display settings if you like.
+
+**Upgrades** change your team's pace in F1 Co-op: simulated sessions, team goals and offers. The game's own cars never change, so for real races F1 Co-op can suggest an AI level each round. You still set it in the game yourself, and you can ignore the suggestion. Fill in the level you usually race at. A better car means slower AI, a worse car means faster AI. It's an estimate.
 
 **The real old cars** need [Swofty Launcher](https://launcher.swofty.net/) and its free season packs. The launcher can also put your upgrades on the 2025 and 2026 cars as weight. It starts F1 25 without EA's anti-cheat, which EA's terms don't cover. Driving alone is free, but racing together goes through its rooms, and one of you needs its paid Supporter access. We found no free way around that which works with today's version of the game. You choose the cars under **Car upgrades**.
 

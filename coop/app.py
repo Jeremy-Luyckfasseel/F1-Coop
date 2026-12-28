@@ -1036,6 +1036,17 @@ class Link:
         found = ([self.public] if self.public else []) + pc.addresses()
         return network.invite(self.guest_key, found, self.port, career.other(self.me))
 
+    def board(self):
+        """Live timing with the drivers of the career's year, while the game sends it."""
+        s, listener = self.snap and self.snap["state"], self.listener
+        out = listener.board(s, self.me) if s and listener else None
+        if out:
+            teams = {t["id"]: t["name"] for t in seasons.season(s["year"])["teams"]}
+            for car in out["cars"]:
+                car["name"] = career.label(s, car["driver"])
+                car["team"] = teams.get(car["team"], "")
+        return out
+
     def _rebuilt(self):
         """The game was updated since the upgrades were made for it."""
         was, now = self.app.settings["upgrades_build"], self.mine.get("build")

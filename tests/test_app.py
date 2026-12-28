@@ -439,6 +439,7 @@ class Pair(Folder):
         self.host.settings["port"] = port
         self.host.do("open", dict(id=career_id))
         until(lambda: self.guest.link.connected, 20)
+        until(lambda: self.state(self.host), 20)
         until(lambda: self.state(self.host)["reports"].get("guest"), 20)
         self.race(self.host)
         self.same(lambda s: s["events"] == 1)

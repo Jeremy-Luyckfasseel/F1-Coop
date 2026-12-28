@@ -47,6 +47,11 @@ class Window(Folder):
         for path in ("/app.py", "/../app.py", "/settings.json", "/api/season?2016"):
             self.assertIn(self.ask("GET", path)[0], (403, 404))
 
+    def test_live_board_is_empty_without_a_game(self):
+        self.assertEqual(self.ask("GET", "/api/live")[0], 403)
+        status, body, _ = self.ask("GET", "/api/live", headers=self.token)
+        self.assertEqual((status, json.loads(body)), (200, dict(board=None)))
+
     def test_other_websites_get_nothing(self):
         self.assertEqual(self.ask("GET", "/api/state?known=-1")[0], 403)
         self.assertEqual(self.do("quit", {"X-Coop": "wrong"})[0], 403)
