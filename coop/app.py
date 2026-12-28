@@ -2,6 +2,7 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -65,6 +66,7 @@ class App:
         self.everyone = everyone  # let other PCs connect, not only this one
         self.sounds = sounds
         self.lock = threading.RLock()
+        self.moving = threading.Lock()  # opening waits until closing is done, also from two windows
         self.changed = threading.Condition()
         self.revision = 1
         self.settings = dict(DEFAULTS)
@@ -524,7 +526,8 @@ class App:
             "upgrades_off": self.upgrades_off,
         }
         if op in simple:
-            simple[op]()
+            with self.moving if op in MOVES else nullcontext():
+                simple[op]()
             self.poke()
             return None
         check(self.link is not None, "Open a career first")
@@ -545,6 +548,7 @@ class App:
         self.pool.shutdown(wait=False)
 
 
+MOVES = {"new", "join", "open", "close", "take_over", "restore_file", "forget", "direct"}
 ACTIONS = {
     "rename",
     "seat",

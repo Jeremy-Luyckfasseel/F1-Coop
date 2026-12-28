@@ -563,6 +563,27 @@ class Pair(Folder):
                     link._copy()
                 self.assertLessEqual(len(asked), count + 1)
 
+    def test_opening_waits_until_closing_is_done(self):
+        import threading
+
+        link, career_id = self.host.link, self.host.link.item["id"]
+        self.host.settings["port"] = link.port  # the same port again, as in real life
+        stop, begun = link.stop, threading.Event()
+
+        def slowly():
+            begun.set()
+            threading.Event().wait(0.5)
+            stop()
+
+        with mock.patch.object(link, "stop", slowly):
+            closing = threading.Thread(target=self.host.do, args=("close", {}))
+            closing.start()
+            begun.wait(5)
+            self.host.do("open", dict(id=career_id))
+            closing.join()
+        until(lambda: self.view(self.host)["connected"])
+        self.assertIsNot(self.host.link, link)
+
     def test_a_path_with_quotes(self):
         self.host.do("settings", dict(launch='"C:\\Windows\\System32\\whoami.exe"'))
         self.assertEqual(self.host.settings["launch"], "C:\\Windows\\System32\\whoami.exe")
