@@ -498,9 +498,10 @@ class Pair:
     def drive(self, sides, order=None):
         s = self.host.save().read()["state"]
         order = order or self.r.sample(list(career.grid(s)), len(career.grid(s)))
+        track = 7 if career.context(s)["track"] == career.ANY_TRACK else None  # they agreed on any circuit
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
             for side in sides:
-                for data in helpers.packets(s, side.who, order=order, uid=self.r.getrandbits(50)):
+                for data in helpers.packets(s, side.who, order=order, uid=self.r.getrandbits(50), track=track):
                     out.sendto(data, ("127.0.0.1", side.telemetry))
 
     def logs(self):

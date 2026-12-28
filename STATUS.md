@@ -1,12 +1,12 @@
 # What is tested
 
-Version 1.3.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308) and Swofty Launcher 1.13.24.
+Version 1.3.1. The app was checked on one Windows 11 PC with F1 25 on Steam (build 26566308) and Swofty Launcher 1.13.24.
 
 **No race has been driven with F1 Co-op yet, and it hasn't run on your two PCs together.** Treat it as ready for a first evening together, not as proven.
 
 ## Checked by itself
 
-`python -m tests` runs 198 tests. They cover:
+`python -m tests` runs 213 tests. They cover:
 
 - the full career from 2016 to 2026: 237 rounds, 528 sessions, both players changing teams on the way
 - points, sprints and countback of each year, contracts, being dropped by a team, joining your friend's team, upgrades, undo
@@ -18,6 +18,17 @@ Version 1.3.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308)
 - a save cut off halfway, damaged saves, backups, 50 clicks at once
 - finding each other with only the invite code: straight from PC to PC, through the relay, with a line that loses 15% of everything, a router that changes ports, services that restart or are gone, and strangers who repeat what they saw. These use stand-ins for the public services
 - wrong invite codes, garbage on the port, other websites trying to reach the window
+
+## Random play
+
+`tools/soak.py` plays the way nobody plans it. It only runs on GitHub's computers, when asked for.
+
+- **The rules:** complete careers with random results, clicks, contracts, restarts and going back. A second, separate calculation of the points and standings has to agree after every session.
+- **Two copies of the app:** one of them crashes, the connection drops, both click at once, a career is closed halfway. No session may be lost or count twice.
+- **A robot in both windows:** it presses every button and fills in nonsense. No error, no empty page, no strange text.
+- **One career from 2016 to 2026:** about 520 sessions. The save ends at 18 MB, a click takes less than 0.1 seconds, and after a session the friend's PC fetches about 65 kB for its copy.
+
+The telemetry is made up here too. It says nothing about the real game.
 
 ## Checked over the real internet
 
