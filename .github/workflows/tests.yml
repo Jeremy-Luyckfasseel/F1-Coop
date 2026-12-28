@@ -12,3 +12,21 @@ jobs:
         with:
           python-version: "3.15"
       - run: python -X utf8 -m tests
+  zip:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.15"
+      - run: python tools/build.py
+      - run: python -c "import glob, zipfile; zipfile.ZipFile(glob.glob('dist/F1-Coop-*.zip')[0]).extractall('out')"
+      - run: python -X utf8 tools/try_zip.py "out/F1 Co-op" pictures
+      - run: ./runtime/python.exe -m tests
+        working-directory: out/F1 Co-op
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: pictures

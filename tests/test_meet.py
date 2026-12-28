@@ -182,6 +182,17 @@ class Connections(Way):
         with guest.dial() as sock:
             self.there_and_back(sock, 5000)
 
+    def test_an_old_note_that_is_repeated_changes_nothing(self):
+        host, guest = self.pair()
+        with guest.dial() as sock:
+            guest._note(meet.UP, dict(run="earlier"))  # as if the host had started before
+            sock.settimeout(5)
+            self.assertEqual(sock.recv(1), b"")
+        with guest.dial() as sock:
+            for run in ("earlier", host.run, "earlier"):
+                guest._note(meet.UP, dict(run=run))
+            self.there_and_back(sock, 1000)
+
     def test_the_relay_restarts(self):
         host, guest = self.pair()
         self.broker.hang_up()

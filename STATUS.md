@@ -6,7 +6,7 @@ Version 1.3.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308)
 
 ## Checked by itself
 
-`python -m tests` runs 177 tests. They cover:
+`python -m tests` runs 198 tests. They cover:
 
 - the full career from 2016 to 2026: 237 rounds, 528 sessions, both players changing teams on the way
 - points, sprints and countback of each year, contracts, being dropped by a team, joining your friend's team, upgrades, undo
@@ -28,7 +28,7 @@ Two of GitHub's computers found each other with only the invite code, through th
 | What | Result |
 |---|---|
 | The live board above other windows | Works in Edge with made-up race data. Never tried above the real game |
-| The zip in an empty folder, with its own Python | Starts, saves, stops. All tests pass |
+| The zip in an empty folder, with its own Python | Starts, saves, stops, makes the shortcut and the zip for a friend. All tests pass. Checked on a computer at GitHub since 1.3.0 |
 | Upgrades on the 2026 cars | Swofty Launcher built them outside the game folder. Ferrari went from 771 to 779 kg, Aston Martin from 802 to 810. The game folder was the same before and after |
 | Starting, closing and restarting the real game | Works twice in a row, with the anti-cheat on, from the menus. Closing took 24 and 15 seconds, starting about 45 seconds, or two minutes when Steam still had to start. The telemetry setting was turned on and then put back exactly as it was. Never tried in the middle of a race |
 
@@ -42,7 +42,7 @@ Two of GitHub's computers found each other with only the invite code, through th
 
 F1 Co-op recognises the stand-in cars by the team numbers in the game's telemetry. Those come from two open-source telemetry readers, and only a real lobby can confirm them. If a number is missing, the result waits for a click. If two were swapped, F1 Co-op wouldn't notice, so compare the first result with the game's.
 
-Also open: the connection between your homes and which way it takes, the shortcut and the zip for your friend on a real desktop, and what the game keeps of a Two Player Career when both close it in the middle of a race.
+Also open: the connection between your homes and which way it takes, and what the game keeps of a Two Player Career when both close it in the middle of a race.
 
 ## Known limits
 

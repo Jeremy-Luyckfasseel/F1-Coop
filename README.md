@@ -49,7 +49,7 @@ This is free and uses the unchanged game: you meet in a private lobby with AI. T
 
 ## Your saves
 
-Every click saves at once, and the friend's PC gets a full copy within seconds. After each session the host's PC also makes a backup. If the host's PC breaks, the friend chooses **Host it here** and sends a new code. You both keep your own driver. Everything is in `%LOCALAPPDATA%\F1Coop`, apart from the game's own saves, which F1 Co-op never touches.
+Every click saves at once, and the friend's PC gets a full copy within seconds (up to a minute through a public server, but a finished session right away). After each session the host's PC also makes a backup. If the host's PC breaks, the friend chooses **Host it here** and sends a new code. You both keep your own driver. Everything is in `%LOCALAPPDATA%\F1Coop`, apart from the game's own saves, which F1 Co-op never touches.
 
 ## How you two are connected
 

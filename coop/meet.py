@@ -353,14 +353,15 @@ class Mqtt:
                     name = secrets.token_hex(10)
                     self._write(0x10, _text("MQTT") + bytes([4, 2]) + struct.pack("!H", self.REST * 2) + _text(name))
                     self._read(sock)
-                    delay = 3
             except (OSError, ValueError, IndexError, struct.error):
                 pass
             was, self.up = self.up, False
             with self.lock:
                 self.sock = None
+            if was:
+                delay = 3
             self.meet.closing.wait(delay)
-            delay = 3 if was else min(300, delay * 2)
+            delay = min(300, delay * 2)
 
     def _read(self, sock):
         buf, heard = bytearray(), time.monotonic()
@@ -538,7 +539,7 @@ class Meet:
         self.path, self.heard = None, 0.0  # the friend's address that works
         self.ping = secrets.randbits(32)
         self.hello, self.hellos = None, deque(maxlen=200)
-        self.run, self.friend = secrets.token_hex(4), None  # which start of the host's app
+        self.run, self.runs = secrets.token_hex(4), set()  # each start of the host's app
         self.next_search, self.silent, self.announced = 0.0, 0, set()
         self.udp = Udp(self)
         self.boxes = [Mqtt(self)] if MQTT else []
@@ -615,8 +616,8 @@ class Meet:
 
     def _note(self, kind, note):
         if kind == UP:
-            if self.port is None and note["run"] != self.friend:
-                self.friend = note["run"]
+            if self.port is None and note["run"] not in self.runs:
+                self.runs.add(note["run"])  # an old note that someone repeats does nothing
                 self.path = None  # the host's F1 Co-op started again
                 for pipe in list(self.pipes.values()):
                     pipe.end(tell=False)
@@ -633,7 +634,7 @@ class Meet:
         if kind == HELLO and self.port is not None:
             later(self._answer, mark, at, moves)
         elif kind == HERE:
-            self.friend = note["run"]
+            self.runs.add(note["run"])
             self.answered.set()
             later(self._punch, at, moves)
 
@@ -740,8 +741,9 @@ class Meet:
             if path and now - self.heard > ALIVE * 2.5:
                 self.path = None
                 self.next_search = min(self.next_search, now)
-                for pipe in [p for p in self.pipes.values() if p.route is self.udp]:
-                    pipe.end(tell=False)
+                for pipe in list(self.pipes.values()):
+                    if pipe.route is self.udp:
+                        pipe.end(tell=False)
             elif path and now - spoke > ALIVE:
                 spoke = now
                 self.udp.ping(path)

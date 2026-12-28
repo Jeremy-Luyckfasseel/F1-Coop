@@ -453,6 +453,9 @@ class App:
                     and now["format"] in ("2025", "2026")
                 ),
                 telemetry_known=now is not None and not now["locked"],
+                telemetry_next=bool(
+                    now and not now["on"] and s["telemetry_auto"] and not self.telemetry_tried
+                ),
                 telemetry_locked=pc.LOCKED if now and now["locked"] else "",
                 telemetry_changed=s["telemetry_before"] is not None,
                 vpn=pc.has_vpn(),

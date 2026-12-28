@@ -383,7 +383,7 @@ function checks() {
   }
   const heard = C.heard, ready = heard || (pc.telemetry && !C.listener_error);
   list.push(item(ready, heard ? "Receiving data from the game" : ready ? "Telemetry is on" : "Telemetry is off",
-    C.listener_error || (C.rivals.length && !heard ? `${C.rivals.join(" and ")} also waits for the game's data on this port, and only one program gets it. Close it if results don't come in.` : null) || (ready ? null : pc.telemetry_locked || (pc.telemetry_known ? (V.pc.running ? "Close F1 25 once, and F1 Co-op turns it on." : "Without it you have to type in results.") : "F1 25's settings weren't found on this PC. Start the game once.")),
+    C.listener_error || (C.rivals.length && !heard ? `${C.rivals.join(" and ")} also waits for the game's data on this port, and only one program gets it. Close it if results don't come in.` : null) || (ready ? null : pc.telemetry_locked || (pc.telemetry_known ? (pc.running ? (pc.telemetry_next ? "Close F1 25 once, and F1 Co-op turns it on." : "Close F1 25, then choose Turn on telemetry.") : "Without it you have to type in results.") : "F1 25's settings weren't found on this PC. Start the game once.")),
     !ready && !C.listener_error && pc.telemetry_known && button("Turn on telemetry", () => run("telemetry_on"))));
   const up = S.upgrades;
   const open = button("Open", () => { ui.page = "car"; draw(); }, "plain");
@@ -666,7 +666,7 @@ function invite() {
 function otherWays() {
   const on = V.settings.direct;
   return h("details", { open: on }, h("summary", {}, "Other ways to connect"), h("div", { class: "stack" },
-    p("Normally you don't need this. Turn it on if your friend can't connect. Windows then asks if F1 Co-op may use the network, and the code gets longer. Send your friend the new code.", "soft"),
+    p("Normally you don't need this. Turn it on if your friend can't connect. Windows then asks if F1 Co-op may use the network. If the code below changes, send your friend the new one.", "soft"),
     h("div", {}, button(on ? "Back to the normal way" : "Turn on", () => run("direct", { on: !on }))),
     on && p(V.pc.vpn ? "Tailscale is on. Share this PC with your friend on Tailscale's admin page and send them the code above."
       : "In the same house, the code above is enough. Otherwise install Tailscale (free) on both PCs, share this PC with your friend there, and copy the code again.", "soft"),
@@ -699,7 +699,7 @@ function settings() {
           () => { for (const k of ["s-name", "s-launch", "s-launch_mods"]) delete ui.draft[k]; toast("Changes saved"); });
       }, "main")))),
   h("div", { class: "stack wide" }, C.role === "host" && invite(),
-    h("section", { class: "panel stack" }, h("h2", {}, "Saves"), p("Every change saves itself and is copied to " + (C.role === "guest" ? "this PC" : "your friend's PC") + " within seconds. After every session the host's PC also makes a backup."),
+    h("section", { class: "panel stack" }, h("h2", {}, "Saves"), p("Every change saves itself and is copied to " + (C.role === "guest" ? "this PC" : "your friend's PC") + " within seconds, or within a minute when a public server passes it on. After every session the host's PC also makes a backup."),
       C.role === "host" && (ui.saves ? h("ul", { class: "rows" }, ui.saves.slice(1, 31).map((v) => h("li", {}, h("span", {}, `${v.year} round ${v.round}, ${ACTS[v.action] || v.action}`, h("span", { class: "soft", style: "display:block" }, new Date(v.at.replace(" ", "T") + "Z").toLocaleString("en-GB"))),
         button("Go back to this", () => confirmBox("Go back to this save?", "Everything after it is taken back for both of you. You can still return to the newest save from this list.", "Go back", () => run("restore", { version: v.version }, () => { ui.saves = null; }))))))
         : h("div", {}, button("Show saves", () => run("versions", {}, (d) => { ui.saves = d; }))))),
