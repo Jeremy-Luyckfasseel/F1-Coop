@@ -9,6 +9,7 @@ The number decides what is random, so a problem can be played again.
 """
 
 import collections
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,6 @@ import sys
 import tempfile
 import time
 import traceback
-from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import zlib
 
@@ -612,7 +612,7 @@ SCENES = [
 
 class Edge:
     def __init__(self, port):
-        self.at = f"http://127.0.0.1:{port}"
+        self.line = HTTPConnection("127.0.0.1", port, timeout=60)  # one line for everything, or Windows runs out of ports
         driver = Path(os.environ["EDGEWEBDRIVER"]) / "msedgedriver.exe"
         self.run = subprocess.Popen([driver, f"--port={port}"], stdout=subprocess.DEVNULL)
         until(lambda: self.alive(), 20, "Edge doesn't start")
@@ -621,16 +621,19 @@ class Edge:
     def alive(self):
         try:
             return self.send("GET", "/status")["ready"]
-        except OSError:
+        except (OSError, HTTPException):
             return False
 
     def send(self, how, path, data=None):
-        request = Request(self.at + path, json.dumps(data or {}).encode() if how == "POST" else None, {"Content-Type": "application/json"}, method=how)
         try:
-            with urlopen(request, timeout=60) as reply:
-                return json.loads(reply.read())["value"]
-        except HTTPError as exc:
-            raise AssertionError(exc.read().decode()[:1500]) from None
+            self.line.request(how, path, json.dumps(data or {}) if how == "POST" else None, {"Content-Type": "application/json"})
+            reply = self.line.getresponse()
+            said = reply.read()
+        except (OSError, HTTPException):
+            self.line.close()
+            raise
+        expect(reply.status == 200, said.decode()[:1500])
+        return json.loads(said)["value"]
 
     def open(self, url, size="1280,1000"):
         made = self.send("POST", "/session", dict(capabilities=dict(alwaysMatch={
