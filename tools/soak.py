@@ -512,6 +512,18 @@ class Pair:
             side.run.kill()
 
 
+def insist(side, op, **p):
+    """Click again when the line was just gone, like a player would."""
+    at, end, again = side.view()["career"]["at"], time.monotonic() + 40, False
+    while said := side.do(op, at=at, **p):
+        if again and "moved on" in said:
+            return  # the first click had arrived after all
+        again = True
+        expect("doesn't answer" in said or "Still connecting" in said, said)
+        expect(time.monotonic() < end, said)
+        time.sleep(1)
+
+
 def settle(two, count):
     """Whatever is still open for this session, the players decide it together."""
     natural = time.monotonic() + 12  # what was driven may still be on its way
@@ -553,7 +565,7 @@ def pair(number, seconds):
                 expect(s["events"] == count + 1, "a session counted twice")
             elif what == "simulate":
                 for side in two.sides:
-                    expect(not (said := side.do("simulate")), said)
+                    insist(side, "simulate")
                 s = two.together()
                 expect(s["events"] == count + 1, "a simulated session didn't count once")
             elif what.startswith("crash"):
@@ -579,7 +591,7 @@ def pair(number, seconds):
             elif what == "restart":
                 before = two.host.save().read()["state"]["restarts"]
                 for side in two.sides:
-                    side.do("restart", how="lobby")
+                    insist(side, "restart", how="lobby")
                 s = two.together()
                 expect(two.host.save().read()["state"]["restarts"] == before + 1, "the restart didn't happen once")
             elif what == "clicks":
@@ -596,7 +608,7 @@ def pair(number, seconds):
                 s = two.together()
             elif what == "undo" and count:
                 for side in two.sides:
-                    side.do("undo")
+                    insist(side, "undo")
                 s = two.together()
                 expect(s["events"] == count - 1, "a session wasn't taken back once")
             two.logs()

@@ -35,6 +35,15 @@ class Saves(Folder):
         self.act("host", op, **p)
         return self.act("guest", op, **p)
 
+    def test_a_damaged_file_can_be_replaced(self):
+        damaged = Store(self.folder / "damaged.sqlite")
+        damaged.path.write_bytes(b"not a save")
+        try:
+            damaged.end()
+        except sqlite3.DatabaseError:
+            damaged.path.unlink()  # also while the error is being handled
+        self.assertFalse(damaged.path.exists())
+
     def test_power_cut_in_the_middle_of_a_save(self):
         before = self.store.read()
         job = multiprocessing.get_context("spawn").Process(

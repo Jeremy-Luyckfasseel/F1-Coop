@@ -45,7 +45,11 @@ class Store:
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        db.execute("PRAGMA synchronous=FULL")
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+        except sqlite3.Error:
+            db.close()  # else Windows keeps a damaged file in use, and nothing can replace it
+            raise
         return db
 
     def create(self, state):
