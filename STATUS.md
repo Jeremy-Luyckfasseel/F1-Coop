@@ -6,7 +6,7 @@ Version 1.0.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308)
 
 ## Checked by itself
 
-`python -m tests` runs 132 tests. They cover:
+`python -m tests` runs 134 tests. They cover:
 
 - the full career from 2016 to 2026: 237 rounds, 528 sessions, both players changing teams on the way
 - points, sprints and countback of each year, contracts, upgrades, undo

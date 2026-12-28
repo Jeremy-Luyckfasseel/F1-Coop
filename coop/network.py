@@ -319,6 +319,7 @@ def adopt(backup, folder, here="host"):
     folder = Path(folder)
     source = Store(backup)
     check(source.path.is_file(), "That backup doesn't exist")
+    source.verify()
     folder.mkdir(parents=True, exist_ok=False)
     source.backup(folder / "career.sqlite")
     write_keys(folder, here)

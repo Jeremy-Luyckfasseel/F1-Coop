@@ -1,6 +1,7 @@
 """Two whole apps playing together: one hosts, one joins, and both get the game's telemetry."""
 
 import json
+from pathlib import Path
 import socket
 import unittest
 from unittest import mock
@@ -159,6 +160,24 @@ class Pair(Folder):
         again.do("send_result", dict(uid=held[0]["uid"]))
         until(lambda: self.state(self.host)["reports"].get("guest"))
         self.assertEqual(list((self.folder / "guest/results").rglob("*.json")), [])
+
+    def test_a_simulated_race_waits_until_qualifying_is_agreed(self):
+        simulated = (Path(__file__).parent / "packets/race-simulated-classification.bin").read_bytes()
+        self.race(self.guest)
+        until(lambda: self.state(self.host)["reports"].get("guest"))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+            out.sendto(simulated, ("127.0.0.1", self.guest.link.listener.port))
+        until(lambda: len(self.view(self.guest)["held"]) == 1)
+        self.host.do("accept", dict(uid=self.state(self.host)["reports"]["guest"]["uid"]))
+        self.same(lambda s: s["events"] == 1)
+        self.assertEqual([g["kind"] for g in self.view(self.guest)["held"]], ["session"])
+
+    def test_telemetry_stays_closed_after_the_career_closes(self):
+        link = self.guest.link
+        self.guest.do("close", {})
+        until(lambda: not link.listener.is_alive())
+        link._listen()
+        self.assertFalse(link.listener.is_alive())
 
     def test_a_full_disk_on_the_host_keeps_the_result(self):
         import sqlite3

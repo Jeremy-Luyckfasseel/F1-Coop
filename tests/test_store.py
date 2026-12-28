@@ -115,6 +115,10 @@ class Saves(Folder):
         self.assertEqual(len(copy.history()), KEEP_BACKUPS + 3)
         with self.assertRaises(Refused):
             network.adopt(self.folder / "nothing.sqlite", self.folder / "copy2")
+        files[0].write_bytes(b"\0" * 9000)
+        with self.assertRaisesRegex(Refused, "damaged"):
+            network.adopt(files[0], self.folder / "copy2")
+        self.assertFalse((self.folder / "copy2").exists())
 
     def test_damage_is_noticed(self):
         self.both("simulate")

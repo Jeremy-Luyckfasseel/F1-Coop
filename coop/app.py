@@ -554,6 +554,11 @@ class Link:
             pass  # it can still be ignored in the window next time
 
     def _listen(self):
+        with self.app.lock:  # never again once stop() has run
+            if self.running:
+                self._open_listener()
+
+    def _open_listener(self):
         if self.listener and self.listener.is_alive():
             return
         if self.listener:
@@ -570,7 +575,8 @@ class Link:
             self.app.poke()
 
     def stop(self):
-        self.running = False
+        with self.app.lock:
+            self.running = False
         try:
             if self.connected:
                 self._request("leave")
@@ -638,7 +644,9 @@ class Link:
                 # Forget results of the session that has now counted or starts again. Others,
                 # like a race that was driven before qualifying was agreed on, stay.
                 for uid, item in list(self.held.items()):
-                    if self._judge(old["state"], item)[0]:
+                    # A simulated session doesn't say which one it was, so the player decides.
+                    simulated = item["game"]["session"].get("simulated")
+                    if not simulated and self._judge(old["state"], item)[0]:
                         self._drop(uid)
             if self.item["name"] != s["name"]:
                 self.item["name"] = s["name"]
