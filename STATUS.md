@@ -1,8 +1,8 @@
 # What is tested
 
-Version 1.2.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308) and Swofty Launcher 1.13.24.
+Version 1.3.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308) and Swofty Launcher 1.13.24.
 
-**No race has been driven with F1 Co-op yet, and it hasn't run on two PCs.** Treat it as ready for a first evening together, not as proven.
+**No race has been driven with F1 Co-op yet, and it hasn't run on your two PCs together.** Treat it as ready for a first evening together, not as proven.
 
 ## Checked by itself
 
@@ -16,7 +16,12 @@ Version 1.2.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308)
 - results that still wait for a click, a closed app, a full disk or qualifying to be agreed first
 - a player who leaves early, a late copy of an old race, a result from before a restart, both PCs on different versions
 - a save cut off halfway, damaged saves, backups, 50 clicks at once
+- finding each other with only the invite code: straight from PC to PC, through the relay, with a line that loses 15% of everything, a router that changes ports, services that restart or are gone, and strangers who repeat what they saw. These use stand-ins for the public services
 - wrong invite codes, garbage on the port, other websites trying to reach the window
+
+## Checked over the real internet
+
+Two of GitHub's computers found each other with only the invite code, through the real ntfy.sh and Mosquitto servers. It took 8 to 13 seconds the first time, and about 1.3 seconds for each change after that. Both times the data went through Mosquitto. The direct way, from PC to PC, has only worked on one PC so far.
 
 ## Checked on this PC
 
@@ -37,7 +42,7 @@ Version 1.2.0, checked on one Windows 11 PC with F1 25 on Steam (build 26566308)
 
 F1 Co-op recognises the stand-in cars by the team numbers in the game's telemetry. Those come from two open-source telemetry readers, and only a real lobby can confirm them. If a number is missing, the result waits for a click. If two were swapped, F1 Co-op wouldn't notice, so compare the first result with the game's.
 
-Also open: the connection between your homes, and what the game keeps of a Two Player Career when both close it in the middle of a race.
+Also open: the connection between your homes and which way it takes, the shortcut and the zip for your friend on a real desktop, and what the game keeps of a Two Player Career when both close it in the middle of a race.
 
 ## Known limits
 

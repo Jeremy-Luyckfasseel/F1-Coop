@@ -16,7 +16,7 @@ from coop import meet, pc
 
 from .helpers import Broker, until
 
-KEY = bytes(range(32))
+KEY = os.urandom(32)  # tests run side by side, and must not find each other
 
 
 class Way(unittest.TestCase):
