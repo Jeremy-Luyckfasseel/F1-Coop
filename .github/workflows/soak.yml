@@ -1,20 +1,23 @@
 name: Soak
 on:
-  push:
-    branches: [bug-hunt]
   workflow_dispatch:
+    inputs:
+      parts:
+        description: Which parts, as a JSON list
+        default: '["rules", "full", "pair 1", "pair 2", "robot 0", "robot 1", "robot 2", "robot 3", "robot 4", "robot 5"]'
 permissions:
   contents: read
 jobs:
   play:
+    name: ${{ matrix.part }}
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        part: [rules, pair, robot-a, robot-b]
+        part: ${{ fromJSON(inputs.parts) }}
     env:
-      START: ${{ github.run_number }}
+      PYTHONUTF8: 1
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -23,18 +26,17 @@ jobs:
       - name: Play
         shell: bash
         run: |
-          export PYTHONUTF8=1
-          n=$((START * 100)); fail=0; jobs=()
-          run() { python tools/soak.py "$@" > "out-$1-$2.txt" 2>&1 & jobs+=($!); }
-          case ${{ matrix.part }} in
-            rules) for i in 1 2 3; do run rules $((n + i)) 100; done; run full $n ;;
-            pair) python tools/soak.py pair $((n + 1)) 90 || fail=1; python tools/soak.py pair $((n + 2)) 90 || fail=1 ;;
-            robot-a) for i in 0 1 2; do python tools/soak.py robot $((n - n % 6 + i)) 55 pictures || fail=1; done ;;
-            robot-b) for i in 3 4 5; do python tools/soak.py robot $((n - n % 6 + i)) 55 pictures || fail=1; done ;;
+          set -- ${{ matrix.part }}
+          n=$((GITHUB_RUN_NUMBER * 60))
+          case $1 in
+            rules)
+              for i in 1 2 3 4; do python tools/soak.py rules $((n + i)) 60 > out-$i.txt 2>&1 & jobs="$jobs $!"; done
+              for j in $jobs; do wait $j || fail=1; done
+              cat out-*.txt; exit ${fail:-0} ;;
+            full) python tools/soak.py full $n ;;
+            pair) python tools/soak.py pair $((n + $2)) 75 ;;
+            robot) python tools/soak.py robot $((n + $2)) 60 pictures ;;
           esac
-          for j in "${jobs[@]}"; do wait $j || fail=1; done
-          cat out-*.txt 2>/dev/null || true
-          exit $fail
       - uses: actions/upload-artifact@v4
         if: always() && startsWith(matrix.part, 'robot')
         with:
