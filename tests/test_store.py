@@ -144,10 +144,11 @@ class Saves(Folder):
 
     def test_going_back_keeps_how_you_play(self):
         self.both("simulate")
+        self.both("simulate")  # the cars can only change between weekends
         self.act("host", "ai", level=90)
         self.act("guest", "cars", cars="swofty")
         s = self.both("undo")
-        self.assertEqual((s["events"], s["ai"], s["cars"]), (0, 90, "swofty"))
+        self.assertEqual((s["events"], s["ai"], s["cars"]), (1, 90, "swofty"))
 
     def test_a_failed_backup_is_reported(self):
         with mock.patch.object(Store, "backup", side_effect=OSError(28, "No space left")):

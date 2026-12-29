@@ -16,7 +16,7 @@ import time
 import traceback
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from . import VERSION, career, cars, live, meet, network, packs, pc, seasons, store, view
+from . import VERSION, career, cars, content, evidence, live, lobby, meet, network, packs, pc, seasons, store, view
 from .career import Offline, Refused, Stale, check
 
 HOME = Path(os.environ.get("COOP_HOME") or Path(os.environ["LOCALAPPDATA"]) / "F1Coop")
@@ -36,6 +36,7 @@ DEFAULTS = dict(
     upgrades_build=None,  # the game's build when the upgrades were made
     last=None,
 )
+LOOK_AGAIN = 60  # seconds until changed game files are checked again; they may be put right
 COPY_EVERY = 10  # seconds between the guest's copies of the save
 COPY_EVERY_RELAY = 60  # the same when a public server passes everything on
 ROOT = Path(__file__).resolve().parent.parent
@@ -88,6 +89,11 @@ class App:
         self.router = None
         self.link = None
         self.telemetry_tried = False
+        self.content = None  # what is installed on this PC, once it was looked at
+        self.content_seen = (None, -1e9)  # what that was based on, and when
+        self.checking = False
+        self.stop_checking = threading.Event()
+        self.asked = False  # the player wants a check now, even while the game runs
         self.pool = ThreadPoolExecutor(4)
 
     # ------------------------------------------------------------ settings and small things
@@ -153,6 +159,7 @@ class App:
             p.get("first", 2016),
             p.get("last", 2026),
             p.get("contracts", "real"),
+            p.get("stand_ins", "pace"),
         )
         folder = self.home / "careers" / state["career"]
         network.create(folder, state)
@@ -367,6 +374,77 @@ class App:
         self.settings["telemetry_auto"] = False
         self.save()
 
+    def make_report(self):
+        """A zip on the desktop with what this PC saw, without names or addresses."""
+        link = self.link
+        check(link and link.snap, "Open a career first")
+        s = link.snap["state"]
+        log = self.home / "errors.log"
+        try:
+            events = link.ask("history")
+        except Refused:
+            events = None  # the friend's PC is off; the rest still helps
+        about = dict(
+            version=VERSION,
+            player=link.me,
+            hosting=link.hosting,
+            connected=link.connected,
+            way=link._way(),
+            trouble=link.error,
+            listener=link.listener_error,
+            rivals=link.rivals,
+            place=place(s),
+            lobby=link.lobby,
+            status=link.snap["status"],
+            content=link._content(s) | dict(mine=self.content),
+            sessions=events and [{k: e[k] for k in ("context", "source", "rows")} for e in events],
+        )
+        file = pc.desktop() / f"F1 Co-op report ({link.me}).zip"
+        names = [*s["players"].values(), os.environ.get("USERNAME", ""), os.environ.get("COMPUTERNAME", "")]
+        try:
+            errors = log.read_text("utf-8", "replace") if log.is_file() else ""
+            evidence.report(file, self.home / "evidence", about, errors, names)
+        except OSError as exc:
+            raise Refused(f"The report couldn't be made: {exc.strerror or exc}") from None
+        pc.show_file(file)
+        self.notice("The report is on your desktop")
+
+    def check_content(self, asked=True):
+        """Look at the game's files and the add-ons in the background. It only reads."""
+        with self.lock:
+            if self.checking:
+                return
+            self.checking, self.asked = True, asked
+            self.stop_checking.clear()
+        self.later(self._check_content)
+        self.poke()
+
+    def _check_content(self):
+        try:
+            stop = self.stop_checking.is_set
+            self.content = content.check(content.Marks(self.home / "hashes.json", stop), stop)
+        except content.Stopped:
+            pass  # it goes on after the game
+        finally:
+            self.checking = False
+            self.content_seen = (self.content_seen[0], time.monotonic())
+            self.poke()
+
+    def watch_content(self, sign):
+        """Look again when something was installed or updated, but never while someone drives."""
+        if sign is None:  # the game is running; look again afterwards
+            self.content_seen = (None, self.content_seen[1])
+            if self.checking and not self.asked:
+                self.stop_checking.set()
+            return
+        if self.checking:
+            return
+        seen, when = self.content_seen
+        odd = self.content and self.content["game"]["state"] == "changed"
+        if sign != seen or (odd and time.monotonic() - when > LOOK_AGAIN):
+            self.content_seen = (sign, time.monotonic())
+            self.check_content(asked=False)
+
     def change_settings(self, p):
         clean = {}
         if "name" in p:
@@ -525,6 +603,8 @@ class App:
             "start_game": self.start_game,
             "upgrades_on": self.upgrades_on,
             "upgrades_off": self.upgrades_off,
+            "check_content": self.check_content,
+            "make_report": self.make_report,
         }
         if op in simple:
             with self.moving if op in MOVES else nullcontext():
@@ -545,6 +625,7 @@ class App:
         return None
 
     def stop(self):
+        self.stop_checking.set()
         self.close_career()
         self.pool.shutdown(wait=False)
 
@@ -568,6 +649,7 @@ ACTIONS = {
     "restore",
     "ai",
     "cars",
+    "stand_ins",
 }
 ANYTIME = {"rename", "undo", "restore", "cancel", "decline", "ai", "cars"}  # these don't depend on the current session
 
@@ -649,6 +731,7 @@ class Link:
         self.listener_error = ""
         self.rivals = []  # programs that wait for telemetry on our port
         self.mine = {}
+        self.lobby = None  # what is wrong with the lobby the game is in now
         self.counted = (-1e9, "")  # when the last session counted here, and its kind
         self.pending = app.home / "results" / item["id"]
         self.held = self._kept()  # finished sessions that haven't counted yet, by UID
@@ -705,7 +788,11 @@ class Link:
             try:
                 kept = json.loads(path.read_text("utf-8"))
                 out[path.stem] = dict(
-                    game=kept["game"], at=kept["at"], why=str(kept.get("why", "")), tried=False
+                    game=kept["game"],
+                    at=kept["at"],
+                    why=str(kept.get("why", "")),
+                    by=kept.get("by"),
+                    tried=False,
                 )
             except (OSError, ValueError, KeyError, TypeError):
                 continue
@@ -1030,12 +1117,20 @@ class Link:
             "race",
         ):
             return
+        listener = self.listener
+        if listener:
+            try:
+                reader = listener.reader
+                evidence.keep(self.app.home / "evidence", game["uid"], dict(reader.raw), game["player"], reader.humans)
+            except OSError as exc:
+                self.app.log_error(exc)
         with self.app.lock:
             s = self.snap and self.snap["state"]
             item = dict(
                 game=game,
                 at=s and [s["year"], s["round"], s["restarts"]],
                 why=self._doubt(s, game),
+                by=s and career.stand_ins(s),
             )
             if not game["session"].get("simulated"):
                 # The same result can come without its session number first.
@@ -1053,7 +1148,7 @@ class Link:
 
     def _keep(self, uid, item):
         try:
-            kept = {k: item[k] for k in ("game", "at", "why")}
+            kept = {k: item[k] for k in ("game", "at", "why", "by")}
             write_json(self.pending / f"{uid}.json", kept)
         except OSError as exc:
             self.app.log_error(exc)  # it still counts, as long as F1 Co-op stays open
@@ -1098,6 +1193,8 @@ class Link:
             notes = ["You drove this before the career got to this round.", *notes]
         elif at[2:] not in ([], [s["restarts"]]):
             notes = ["You two restarted after this result came in.", *notes]
+        elif item.get("by") not in (None, career.stand_ins(s)):
+            notes = ["You two chose other cars after this result came in.", *notes]
         if item.get("why"):
             notes = [item["why"], *notes]
         notes = notes[:12]
@@ -1105,6 +1202,8 @@ class Link:
         report = dict(
             context=career.context(s), source="game", uid=uid, rows=rows, notes=notes
         )
+        if game["session"].get("settings"):
+            report["lobby"] = game["session"]["settings"]
         return report, ""
 
     def _recheck(self, s):
@@ -1122,6 +1221,10 @@ class Link:
         while self.running:
             self._status()
             self._listen()  # another program may have let go of the telemetry port
+            try:
+                self._look_at_lobby()
+            except Exception as exc:  # advice may never keep a result from being sent
+                self.app.log_error(exc)
             self.app.auto_telemetry()
             try:
                 uid, report = self.outbox.get(timeout=2)
@@ -1155,6 +1258,19 @@ class Link:
                     break
             self.app.poke()
 
+    def _look_at_lobby(self):
+        """Say it at once when the game is in the wrong lobby or session."""
+        s, listener = self.snap and self.snap["state"], self.listener
+        now = lobby.look(s, self.me, listener.reader) if s and listener else None
+        if now == self.lobby:
+            return
+        was, self.lobby = self.lobby, now
+        new = [t for t in (now or {}).get("problems", ()) if t not in (was or {}).get("problems", ())]
+        if new and now["where"] == "session":  # in the lobby you are still choosing
+            self.app.notice(f"Check the lobby: {new[0]}", "error")
+            self.app.chime(urgent=True)
+        self.app.poke()
+
     def _status(self):
         s = self.snap["state"] if self.snap else None
         have = packs.installed()
@@ -1168,6 +1284,9 @@ class Link:
             upgrades=have.get(cars.ADDON),
             build=pc.game_build(),
         )
+        self.app.watch_content(None if status["running"] else [status["build"], have, content.stamps()])
+        if self.app.content:
+            status["content"] = content.summary(self.app.content)
         rivals = pc.udp_rivals(self.listener.port) if self.listener else []
         if (status, rivals) != (self.mine, self.rivals):
             self.mine, self.rivals = status, rivals
@@ -1268,6 +1387,7 @@ class Link:
             listener_error=self.listener_error,
             rivals=self.rivals,
             mine=self.mine,
+            lobby=self.lobby,
             rebuilt=self._rebuilt(),
             heard=bool(self.listener and self.listener.heard),
             hotkey=bool(self.hotkey and self.hotkey.works),
@@ -1297,7 +1417,22 @@ class Link:
         out.update(
             at=place(s),
             online=self.snap["online"],
+            versions=self.snap.get("versions", {}),
             status=self.snap["status"],
             state=view.build(s, self.me),
+            content=self._content(s),
         )
+        return out
+
+    def _content(self, s):
+        """The content check for the window: this PC, and what differs from the friend's."""
+        need, mine = content.profile(s), self.app.content
+        friend = career.other(self.me)
+        out = dict(checking=self.app.checking, profile=need, mine=mine, differs=[])
+        if mine and self.snap["online"].get(friend):
+            theirs = (self.snap["status"].get(friend) or {}).get("content")
+            told = [cars.ADDON, packs.season_ids(s["year"])[0]]
+            out["differs"] = content.compare(
+                content.summary(mine), theirs, s["players"][friend], need, told
+            )
         return out

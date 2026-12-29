@@ -132,7 +132,7 @@ def agree(s, rows):
     return career.apply(s, "guest", "report", report(s, rows))
 
 
-def packets(s, me, order=None, uid=None, track=None, kind=None, laps=50, ai=(), extra=None, stock=False, teams=()):
+def packets(s, me, order=None, uid=None, track=None, kind=None, laps=50, ai=(), extra=None, stock=False, teams=(), weekend=None):
     """The three packets F1 25 sends for this round's session, as seen on one player's PC.
 
     With stock, it is a lobby with the game's own cars and made-up AI drivers.
@@ -153,15 +153,15 @@ def packets(s, me, order=None, uid=None, track=None, kind=None, laps=50, ai=(), 
     body = bytearray(live.SIZES[2026][1] - live.HEADER.size)
     body[4:6] = (5000).to_bytes(2, "little")
     body[3], body[6], body[7] = laps, code, ctx["track"] if track is None else track
-    weekend = {15: [8, 15], 16: [8, 15, 16]}.get(code, [code])
-    if ctx["session"] == "sprint":
-        weekend = [13, 15, 8, 16]
+    if weekend is None:
+        weekend = {15: [8, 15], 16: [8, 15, 16]}.get(code, [code])
+        if ctx["session"] == "sprint":
+            weekend = [13, 15, 8, 16]
     body[703] = len(weekend)
     body[704 : 704 + len(weekend)] = bytes(weekend)
     entries, finish = b"", b""
     lineup = list(career.seasons.lineup(s["year"], s["round"]))
     own = {t: i for i, (y, t) in live.GAME_TEAMS.items() if y == career.car_year(s["year"])}
-    own["manor"] = own.get("cadillac")
     for i, d in enumerate(cars):
         car = grid[d]
         human = d in career.PLAYERS and d not in ai
@@ -171,7 +171,7 @@ def packets(s, me, order=None, uid=None, track=None, kind=None, laps=50, ai=(), 
             name, number = name if human else f"MADEUP{chr(65 + i)}", 10 + i
         packed = stock or s["year"] >= 2025
         entries += live.CAR[2026].pack(
-            0 if human else 1, 0, 0, dict(teams)[d] if d in dict(teams) else own[car["team"]] if packed else 500 + lineup.index(car["team"]),
+            0 if human else 1, 0, 0, dict(teams)[d] if d in dict(teams) else own[car["car"]] if packed else 500 + lineup.index(car["team"]),
             0, number, 0, name.encode()[:31],
         )
         row = dict(status=3, laps=laps, best=90_000 + order.index(d)) | (extra or {}).get(d, {})

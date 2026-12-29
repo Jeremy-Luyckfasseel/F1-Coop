@@ -63,6 +63,8 @@ def build(s, me):
     if year == 2018 and s["round"] >= 13:
         entries["silverstone"] = "Racing Point Force India"
     cars = career.grid(s)
+    models = {t["id"]: t["name"] for t in seasons.season(career.car_year(year))["teams"]}
+    plays = {c["team"]: models[c["car"]] for c in cars.values()}
     pace = career.gaps(s)
     order = career.ranking(s)
     here = data["rounds"][s["round"] - 1]
@@ -152,6 +154,7 @@ def build(s, me):
         pack=packs.for_year(year),
         cars=s.get("cars", "game"),
         car_year=career.car_year(year),
+        stand_ins=s.get("stand_ins", "name") if year < 2025 else None,
         ai=dict(usual=s.get("ai"), level=career.ai_level(s)),
         upgrades=dict(
             wanted=upgrades.stamp(s) if upgrades.supported(year) else None,
@@ -163,6 +166,7 @@ def build(s, me):
                 team=t,
                 team_name=teams[t]["name"],
                 chassis=teams[t]["chassis"],
+                car=plays[t],
                 slot=slot,
                 instead_of=cars[w]["original"],
                 number=cars[w]["number"],
@@ -176,6 +180,7 @@ def build(s, me):
                 id=t,
                 name=teams[t]["name"],
                 chassis=teams[t]["chassis"],
+                car=plays[t],
                 gap=pace[t],
                 drivers=sorted(
                     (person(d) | dict(slot=c["slot"], original=c["original"]) for d, c in cars.items() if c["team"] == t),

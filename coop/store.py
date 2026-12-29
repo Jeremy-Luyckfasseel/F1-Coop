@@ -317,7 +317,7 @@ class Store:
         prior = self._load(db, version)["state"]
         self._events(db, prior, 1000)
         prior.update(attempt=s["attempt"], restarts=s["restarts"], players=s["players"])
-        for choice in ("ai", "cars"):  # how you play now, not part of the career's past
+        for choice in ("ai", "cars", "stand_ins"):  # how you play now, not part of the career's past
             prior.pop(choice, None)
             if choice in s:
                 prior[choice] = s[choice]

@@ -79,6 +79,7 @@ class Results(unittest.TestCase):
     def test_upgrades_lower_the_ai_level(self):
         for year in seasons.YEARS:
             s = start(year)
+            s["stand_ins"] = "name"  # by pace the upgrade can bring a faster car instead
             self.assertIsNone(career.ai_level(s))
             apply(s, "host", "ai", dict(level=90))
             before = career.ai_level(s)
@@ -91,6 +92,57 @@ class Results(unittest.TestCase):
                 apply(s, "host", "ai", dict(level=level))
         with self.assertRaises(Refused):
             apply(s, "host", "cars", dict(cars="none"))
+
+    def test_the_cars_stay_the_same_once_a_result_is_in(self):
+        s = career.new(first=2018)
+        career.apply(s, "host", "report", report(s, results(s)))
+        with self.assertRaisesRegex(Refused, "already started"):
+            career.apply(s, "guest", "cars", dict(cars="swofty"))
+        self.assertEqual(s.get("cars", "game"), "game")
+        old = career.new(first=2018, stand_ins="name")
+        career.apply(old, "host", "report", report(old, results(old)))
+        career.apply(old, "guest", "cars", dict(cars="swofty"))  # makes no difference there
+
+    def test_fast_teams_get_the_games_fast_cars(self):
+        for year in seasons.YEARS:
+            s = start(year)
+            stock = {t["id"]: t["gap_percent"] for t in seasons.season(career.car_year(year))["teams"]}
+            cars = career.stand_ins(s)
+            with self.subTest(year=year):
+                self.assertEqual(set(cars.values()), set(stock))
+                if year < 2025:
+                    pace = [stock[cars[t]] for t in career.ranking(s)]
+                    self.assertEqual(pace, sorted(pace))
+                else:
+                    self.assertTrue(all(a == b for a, b in cars.items()))
+                self.assertEqual({t: c["car"] for c in career.grid(s).values() for t in [c["team"]]}, cars)
+
+    def test_upgrades_bring_a_faster_car(self):
+        s = start(2018)
+        stock = {t["id"]: t["gap_percent"] for t in seasons.season(2025)["teams"]}
+        before = stock[career.stand_ins(s)["williams"]]
+        s["dev"]["williams"]["parts"] = dict.fromkeys(career.DEPARTMENTS, career.MAX_LEVEL)
+        self.assertLess(stock[career.stand_ins(s)["williams"]], before)
+
+    def test_older_careers_keep_their_cars(self):
+        s = start(2016)
+        del s["stand_ins"]
+        self.assertEqual(career.stand_ins(s)["manor"], "cadillac")
+        self.assertEqual(career.stand_ins(s)["mclaren"], "mclaren")
+
+    def test_changing_the_cars_needs_both_and_a_fresh_weekend(self):
+        s = start(2017)
+        apply(s, "host", "report", report(s, results(s)))
+        attempt = s["attempt"]
+        apply(s, "host", "stand_ins", dict(by="name"))
+        self.assertEqual(s["stand_ins"], "pace")
+        apply(s, "guest", "stand_ins", dict(by="name"))
+        self.assertEqual((s["stand_ins"], s["reports"]), ("name", {}))
+        self.assertGreater(s["attempt"], attempt)
+        both(s, "simulate")
+        for by in ("pace", None):
+            with self.assertRaises(Refused):
+                apply(s, "host", "stand_ins", dict(by=by))
 
     def test_small_time_differences_still_agree(self):
         s = start()

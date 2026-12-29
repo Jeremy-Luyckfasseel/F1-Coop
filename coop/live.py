@@ -18,12 +18,16 @@ from .career import ANY_TRACK, PLAYERS, Refused, check, context, grid as current
 PORT = 20777
 HEADER = struct.Struct("<H5BQfIIBB")
 SIZES = {
-    2025: {1: 753, 2: 1285, 4: 1284, 8: 1042},
-    2026: {1: 926, 2: 1399, 4: 1470, 8: 1134},
+    2025: {1: 753, 2: 1285, 4: 1284, 8: 1042, 9: 954},
+    2026: {1: 926, 2: 1399, 4: 1470, 8: 1134, 9: 1062},
 }
 CAR = {2025: struct.Struct("<BBBBBBB32s18x"), 2026: struct.Struct("<BHHHBBB32s18x")}
 RESULT = struct.Struct("<7BId3B24x")
 LAP = struct.Struct("<I10xHBHB4xf4x14B11x")
+SEAT = {2025: struct.Struct("<BB34x5xB"), 2026: struct.Struct("<BH34x5xB")}
+# Where the session packet has the lobby's settings.
+SETTINGS = dict(length=671, damage=687, damage_rate=688, collisions=689, corner_cutting=693,
+                parc_ferme=694, safety_car=696, formation_lap=698, red_flags=700)
 FRESH = 5  # seconds after which the live board counts as over
 STATUS = {3: "finished", 4: "dnf", 5: "dsq", 6: "nc", 7: "retired"}
 KINDS = {
@@ -49,13 +53,18 @@ KINDS = {
 RACES = (15, 16, 17)
 CARS = 24
 # The telemetry's numbers for the game's own teams, as our team IDs: 2025 cars, then 2026 cars.
-# Taken from two open-source telemetry readers; EA's own list wasn't checked.
+# The same as in the appendix of EA's own specification.
 OWN = (
     "mercedes ferrari red_bull williams silverstone enstone faenza haas mclaren hinwil cadillac"
 ).split()
 GAME_TEAMS = {i: (2025, t) for i, t in enumerate(OWN[:10])} | {
     476 + i: (2026, t) for i, t in enumerate(OWN)
 }
+
+
+def team_number(fmt, team):
+    """The 2025 format has one byte for a team, so the 2026 cars reportedly come as 220 to 230."""
+    return team + 256 if fmt == 2025 and team + 256 in GAME_TEAMS else team
 
 
 def header(packet):
@@ -81,6 +90,8 @@ def read_session(packet):
         mode=b[665],
         equal=b[679],
         ai=b[640],
+        # All zero means that the game didn't say.
+        settings=found if any((found := {k: b[at] for k, at in SETTINGS.items()}).values()) else {},
         weekend=[w for w in weekend if 1 <= w <= 18],
     )
 
@@ -95,11 +106,18 @@ def read_cars(fmt, packet):
             continue
         cars[i] = dict(
             human=ai == 0,
-            team=team,
+            team=team_number(fmt, team),
             number=number,
             name=name.split(b"\0")[0].decode("utf-8", "replace"),
         )
     return cars
+
+
+def read_seats(fmt, packet):
+    """Everyone in the lobby before the session starts."""
+    count = packet[HEADER.size]
+    seats = list(SEAT[fmt].iter_unpack(packet[HEADER.size + 1 :]))[:count]
+    return [dict(human=ai == 0, team=team_number(fmt, team), ready=ready == 1) for ai, team, ready in seats]
 
 
 def read_result(packet):
@@ -151,7 +169,9 @@ class Reader:
         self.session = self.cars = self.result = None
         self.player = None
         self.laps = (-1e9, b"")  # when the last positions came in, and the packet itself
+        self.seats = (-1e9, [])  # the same for the players in the lobby
         self.humans = set()  # cars a person drove at any moment of this session
+        self.raw = {}  # the packets that the last result was made from
         self.done = set()
 
     def feed(self, packet):
@@ -159,6 +179,9 @@ class Reader:
         if head is None:
             return None
         fmt, kind, uid, player = head
+        if kind == 9:
+            self.seats = (time.monotonic(), read_seats(fmt, packet))
+            return None
         # A session the game simulated sends only its result, without a number of its own.
         # Other packets without a number come from menus and say nothing about a session.
         simulated = uid == 0
@@ -167,12 +190,13 @@ class Reader:
         if uid != self.uid and not simulated:
             self.uid = uid
             self.session = self.cars = self.result = self.player = None
-            self.humans = set()
+            self.humans, self.raw = set(), {}
         if player < CARS:  # someone who watches after retiring has no car: 255
             self.player = player
         if kind == 2:
             self.laps = (time.monotonic(), packet)
             return None  # many times a second, and only read when the live board asks
+        self.raw[kind] = packet
         if kind == 1:
             self.session = read_session(packet)
         elif kind == 4:
@@ -191,12 +215,12 @@ class Reader:
             uid=self.mark,
             session={**self.session, "simulated": True} if simulated else self.session,
             player=self.player,
-            cars=self.join(self.result),
+            cars=self.join(self.cars, self.humans, self.result),
         )
 
-    def join(self, rows):
+    @staticmethod
+    def join(cars, humans, rows):
         """The cars together with these rows about them."""
-        cars, humans = self.cars, self.humans
         return [
             {
                 **cars[i],
@@ -209,13 +233,19 @@ class Reader:
             if i in cars
         ]
 
+    def waiting(self):
+        """The players in the lobby while it is open, else None."""
+        when, seats = self.seats
+        return seats if time.monotonic() - when <= FRESH else None
+
     def positions(self):
         """(session, player's car, cars) while someone drives, else None."""
         when, packet = self.laps
-        session = self.session
-        if not session or not self.cars or time.monotonic() - when > FRESH:
+        # Another thread asks this, so a new session can begin halfway.
+        session, cars, humans, player = self.session, self.cars, self.humans, self.player
+        if not session or not cars or time.monotonic() - when > FRESH:
             return None
-        return session, self.player, self.join(read_laps(packet))
+        return session, player, self.join(cars, humans, read_laps(packet))
 
 
 # ---------------------------------------------------------------- from a session to a result
@@ -230,13 +260,6 @@ def plain(name):
 def same_driver(full, shown):
     shown = plain(shown)
     return len(shown) >= 3 and plain(full).endswith(shown)
-
-
-def era(team, grid):
-    """The team one of the game's own cars stands for on this grid: 2016's Manor is a Cadillac."""
-    if team == "cadillac" and any(c["team"] == "manor" for c in grid.values()):
-        return "manor"
-    return team
 
 
 def right_session(expected, session):
@@ -355,8 +378,12 @@ def identify(cars, player, year, grid, who):
     own = {c["index"]: GAME_TEAMS.get(c["team"]) for c in cars}
     stock = all(own[c["index"]] for c in cars if not c["human"])
 
+    plays = {c["car"]: c["team"] for c in grid.values()}
+
     def team_of(car):
-        return era(own[car["index"]][1], grid)
+        """The team this car counts as. Which one plays which is career.stand_ins."""
+        team = own[car["index"]][1]
+        return plays.get(team, team)
 
     if stock:
         # The names only help to tell two team-mates apart, and only in the same year.

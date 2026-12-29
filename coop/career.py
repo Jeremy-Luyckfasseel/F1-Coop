@@ -123,12 +123,14 @@ def new(
     first=2016,
     last=2026,
     contracts="real",
+    stand_ins="pace",
 ):
     check(
         type(first) is int and type(last) is int and 2016 <= first <= last <= 2026,
         "Choose years between 2016 and 2026",
     )
     check(contracts in ("real", "free"), "Unknown contract rules")
+    check(stand_ins in ("pace", "name"), "Unknown choice of cars")
     s = dict(
         schema=SCHEMA,
         career=secrets.token_hex(8),
@@ -148,6 +150,7 @@ def new(
         dev={},
         seats={"host": ["williams", 0], "guest": ["williams", 1]},
         deals={},
+        stand_ins=stand_ins,
     )
     begin_year(s, first)
     for who in PLAYERS:
@@ -264,6 +267,20 @@ def car_year(year):
     return 2026 if year in (2016, 2026) else 2025
 
 
+def stand_ins(s):
+    """Which of the game's own cars plays each team this round: {career's team: game's team}.
+
+    By name, a Renault is an Alpine, whatever that car is worth. By pace, the fastest team of the
+    year gets the game's fastest car, and so on. Upgrades count in that order, so a team that
+    overtakes another one in development really drives the quicker car from then on.
+    """
+    order = ranking(s)
+    if s["year"] >= 2025 or s.get("cars", "game") != "game" or s.get("stand_ins", "name") == "name":
+        return {t: "cadillac" if t == "manor" else t for t in order}
+    stock = seasons.season(car_year(s["year"]))["teams"]
+    return dict(zip(order, (t["id"] for t in sorted(stock, key=lambda t: (t["gap_percent"], t["id"])))))
+
+
 def ai_level(s):
     """The AI level for this round, so your upgrades count in a race with the game's own cars.
 
@@ -276,10 +293,9 @@ def ai_level(s):
     pace = gaps(s)
     stock = {t["id"]: t["gap_percent"] for t in seasons.season(car_year(s["year"]))["teams"]}
     middle, stock_middle = (sum(p.values()) / len(p) for p in (pace, stock))
-    better = 0.0
+    better, cars = 0.0, stand_ins(s)
     for team, _ in s["seats"].values():
-        driven = stock["cadillac" if team == "manor" else team]
-        better += ((middle - pace[team]) - (stock_middle - driven)) / 2
+        better += ((middle - pace[team]) - (stock_middle - stock[cars[team]])) / 2
     return max(0, min(110, round(usual - better / PERCENT_PER_AI)))
 
 
@@ -313,13 +329,14 @@ def grid(s):
     """Everyone on this round's grid. The two players replace the drivers whose seats they took."""
     year, rd = s["year"], s["round"]
     seats = {tuple(v): k for k, v in s["seats"].items()}
-    cars = {}
+    cars, stock = {}, stand_ins(s)
     for team, drivers in seasons.lineup(year, rd).items():
         for slot, person in enumerate(drivers):
             driver = seats.get((team, slot), person)
             check(driver not in cars, "The same driver is on the grid twice")
             cars[driver] = dict(
                 team=team,
+                car=stock[team],  # the game's own car that plays it
                 slot=slot,
                 original=person,
                 number=seasons.number(year, person, rd),
@@ -361,7 +378,14 @@ def valid_rows(s, rows):
 def valid_report(s, who, report):
     check(
         isinstance(report, dict)
-        and set(report) == {"context", "source", "uid", "rows", "notes"},
+        and set(report) - {"lobby"} == {"context", "source", "uid", "rows", "notes"},
+        "The result is malformed",
+    )
+    lobby = report.get("lobby", {})
+    check(
+        isinstance(lobby, dict)
+        and len(lobby) <= 20
+        and all(type(v) is int and 0 <= v <= 255 for v in lobby.values()),
         "The result is malformed",
     )
     check(
@@ -535,6 +559,11 @@ def finish_session(s, rows, source, reports):
         names=dict(s["players"]),
         numbers={d: c["number"] for d, c in grid(s).items()},
     )
+    # How the lobby was set, so the next one can be compared with it. Qualifying doesn't say it all.
+    seen = [r["lobby"] for r in reports.values() if r.get("lobby")]
+    if seen and not kind.endswith("qualifying"):
+        # Only what both PCs saw alike, so neither gets a warning about the other's view.
+        s["lobby"] = {k: v for k, v in seen[0].items() if all(r.get(k) == v for r in seen)}
     s["latest"] = dict(
         year=s["year"],
         round=s["round"],
@@ -913,9 +942,23 @@ def apply(s, who, op, p):
     elif op == "cars":
         check(p.get("cars") in ("game", "swofty"), "Choose which cars you drive")
         if s.get("cars", "game") != p["cars"]:
+            check(  # both PCs have to read one weekend's results with the same cars
+                stand_ins(s) == stand_ins(s | dict(cars=p["cars"]))
+                or s["phase"] != "weekend"
+                or (s["index"] == 0 and not s["reports"]),
+                "This weekend has already started. Change it before the next one",
+            )
             s["cars"] = p["cars"]
             chosen = "the game's own cars" if p["cars"] == "game" else "Swofty Launcher's cars"
             say(s, f"{s['players'][who]} switched to {chosen}.")
+    elif op == "stand_ins":
+        by = p.get("by")
+        check(by in ("pace", "name"), "Unknown choice of cars")
+        check(s["phase"] != "weekend" or s["index"] == 0, "This weekend has already started")
+        if both(s, who, ["stand_ins", by]):
+            s["stand_ins"] = by
+            reset_attempt(s)  # a result that is already in was read with the other cars
+            say(s, "The game's cars now go by " + ("pace: fast teams get fast cars." if by == "pace" else "team name."))
     elif op == "cancel":
         s["votes"].pop(who, None)
     elif op == "decline":

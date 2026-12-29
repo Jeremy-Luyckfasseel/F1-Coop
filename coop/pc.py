@@ -169,13 +169,21 @@ def close_game(names=GAME_EXES, timeout=60):
         time.sleep(0.25)
 
 
-def steam_game():
-    """The game folder from Steam's own library list, or None."""
+def steam_folder():
+    """Where Steam itself is installed, or None."""
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
-            steam = Path(winreg.QueryValueEx(key, "SteamPath")[0])
-        text = (steam / "steamapps/libraryfolders.vdf").read_text("utf-8", "replace")
+            return Path(winreg.QueryValueEx(key, "SteamPath")[0])
     except OSError:
+        return None
+
+
+def steam_game():
+    """The game folder from Steam's own library list, or None."""
+    steam = steam_folder()
+    try:
+        text = (steam / "steamapps/libraryfolders.vdf").read_text("utf-8", "replace")
+    except (OSError, TypeError):
         return None
     for raw in re.findall(r'"path"\s+"([^"]+)"', text):
         root = Path(raw.replace("\\\\", "\\")) / "steamapps"

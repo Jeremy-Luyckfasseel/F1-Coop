@@ -71,6 +71,22 @@ class Way(unittest.TestCase):
 
 
 class Connections(Way):
+    def test_a_mailbox_that_opens_at_once(self):
+        """Its first words can't come before the rest of the connection is there."""
+        from unittest import mock
+
+        seen, was = [], meet.later
+
+        def at_once(work, *args):
+            if getattr(work, "__name__", "") == "_listen" and isinstance(work.__self__, (meet.Mqtt, meet.Ntfy)):
+                way = work.__self__.meet
+                seen.append(work.__self__ in way.boxes and way.udp is not None)
+            return was(work, *args)
+
+        with mock.patch.object(meet, "later", at_once):
+            self.meet(True)
+        self.assertTrue(seen and all(seen))
+
     def test_straight_from_pc_to_pc(self):
         host, guest = self.pair()
         with guest.dial() as sock:

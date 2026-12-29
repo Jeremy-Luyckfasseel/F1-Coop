@@ -196,10 +196,11 @@ function wish(vote) {
     case "substitute": return vote[1] === null ? `drive ${S.venue} after all` : `drive ${S.event} at ${track(vote[1])}`;
     case "undo": return "take back the last session, and the upgrades and contracts since then";
     case "begin": return `start the ${S.year + 1} season`;
+    case "stand_ins": return vote[1] === "pace" ? "give the fast teams the game's fast cars" : "keep every team in the car with its own name";
   }
   return "continue";
 }
-const payloadOf = (v) => (v[0] === "restart" ? { how: v[1] } : v[0] === "substitute" ? { track: v[1] } : {});
+const payloadOf = (v) => (v[0] === "restart" ? { how: v[1] } : v[0] === "substitute" ? { track: v[1] } : v[0] === "stand_ins" ? { by: v[1] } : {});
 function asks() {
   if (!S || lost) return [];
   const mine = S.votes[S.me], theirs = S.votes[S.friend], out = [];
@@ -243,8 +244,10 @@ function home() {
           field("n-last", "Last season", { tag: "select", start: "2026", kids: options(years) })),
         field("n-contracts", "Contracts", { tag: "select", start: "real",
           kids: options([["real", "Teams make offers and can drop you"], ["free", "Pick any team every year"]]) }),
+        field("n-stand", "Cars for 2016 to 2024", { tag: "select", start: "pace",
+          kids: options([["pace", "Fast teams get the game's fast cars"], ["name", "Every team keeps the car with its name"]]) }, "The game only has 2025 and 2026 cars. You can change this later."),
         h("div", {}, button("Start career", () => run("new", { name: read("n-name", "Our career"), host: read("n-host", V.name),
-          first: +read("n-first", 2016), last: +read("n-last", 2026), contracts: read("n-contracts", "real") }), "main"))),
+          first: +read("n-first", 2016), last: +read("n-last", 2026), contracts: read("n-contracts", "real"), stand_ins: read("n-stand", "pace") }), "main"))),
       h("section", { class: "panel stack" }, h("h2", {}, V.invited ? "Join with another code" : "Join your friend"),
         p("Your friend sends you a code. They need to have F1 Co-op open when you join.", "soft"),
         field("j-name", "Your name", { start: V.name, maxlength: 24 }),
@@ -355,7 +358,7 @@ function board() {
     slot(h("div", { class: "big" }, S.event), h("div", { class: "side" }, h("div", { class: "mid" }, kindName(S.sessions[S.index])),
       h("div", { class: "dim" }, S.substitute === null ? S.venue : track(S.substitute)))),
     ["host", "guest"].map((w) => slot(h("div", { class: "mid " + w }, `${S.players[w]} ${S.seats[w].number}`),
-      h("div", { class: "side" }, h("div", { class: "mid" }, S.seats[w].team_name), h("div", { class: "dim" }, `Team goal P${S.seats[w].goal}`)))));
+      h("div", { class: "side" }, h("div", { class: "mid" }, S.seats[w].team_name), h("div", { class: "dim" }, `${S.cars === "game" && S.seats[w].car !== S.seats[w].team_name ? `Drives ${carOf(w)}. ` : ""}Team goal P${S.seats[w].goal}`)))));
 }
 function seats() {
   return h("section", { class: "panel stack" }, h("h2", {}, "Choose your seat"),
@@ -377,7 +380,7 @@ function circuit() {
     h("div", { class: "row" }, h("div", { style: "min-width:220px" }, field("c-track", "Drive at", { tag: "select", start: String(S.stand_in),
       kids: options(S.circuits.map((c) => [String(c.id), c.name])) })),
     h("div", { style: "align-self:end" }, button("Use this circuit", () => run("substitute", { track: +pick2() }), "main"))),
-    S.addon_circuit && h("div", { class: "row" }, p(`Or drive the real one: the Swofty add-on "${S.addon_circuit[1]}", installed on both PCs.`, "soft"),
+    S.addon_circuit && S.cars === "swofty" && h("div", { class: "row" }, p(`Or drive the real one: the Swofty add-on "${S.addon_circuit[1]}", installed on both PCs.`, "soft"),
       button("We have that add-on", () => run("substitute", { track: -1 }), "plain")));
   function pick2() { return read("c-track", pick); }
 }
@@ -388,15 +391,23 @@ function checks() {
   const list = [];
   list.push(item(on, on ? `${name} is connected` : `${name} isn't connected`,
     on ? (C.way === "relay" ? "Through a public server that can't read your career. Changes take a moment longer." : null) : "They open F1 Co-op on their PC. It connects by itself."));
-  const mine = C.mine, gap = (a, b) => on && a && b && !same(a, b), swofty = S.cars === "swofty";
+  const mine = C.mine, gap = (a, b) => on && a && b && !same(a, b), swofty = S.cars === "swofty", other_ = C.versions[S.friend];
+  if (other_ && !on) list.push(item(false, `${name} has F1 Co-op ${other_}, and you have ${V.version}`, "You need the same version. Whoever has the newer one sends it to the other.",
+    V.can_zip && button("Make the zip for my friend", () => run("make_zip"))));
+  if (C.lobby) list.push(item(!C.lobby.problems.length, C.lobby.problems.length ? (C.lobby.where === "lobby" ? "The lobby isn't right yet" : "This session doesn't fit the career") : C.lobby.where === "lobby" ? "The lobby is right so far" : "The game is in the right session",
+    [...C.lobby.problems, ...C.lobby.hints].map((t) => p(t))));
   if (gap(mine.build, friend.build) && mine.build[0] === friend.build[0]) list.push(item(false, "You have different versions of F1 25",
     "Let Steam or the EA app update it on both PCs."));
   if (swofty && !S.pack.stock) {
     list.push(item(S.pack.ready, S.pack.ready ? `The ${S.year} cars are installed here` : `The ${S.year} cars aren't installed here`,
       S.pack.ready ? null : `Get "${S.pack.base.name}" and "${S.pack.looks.name}" in Swofty Launcher.`));
     if (on) list.push(item(friend.pack, friend.pack ? `${name} has the ${S.year} cars` : `${name} doesn't have the ${S.year} cars yet`));
-    if (S.pack.ready && friend.pack && gap(mine.packs, friend.packs)) list.push(item(false, "You have different versions of the season pack", "Update it in Swofty Launcher on both PCs."));
   }
+  const now = C.content, here = now.mine;
+  if (here && !now.profile.modded && here.game.state === "changed") list.push(item(false, `Your F1 25 has ${odd(here.game)}`,
+    "Before you go online, close the game. " + (here.game.extras ? "Move extra files out of its folder. " : "") + (here.game.count > here.game.extras ? "For changed files, verify the game's files in Steam. " : "") + "The Car upgrades page shows which ones.", again()));
+  if (here && now.profile.modded) for (const t of here.troubles) list.push(item(false, t));
+  for (const d of now.differs) if (!d.told) list.push(item(false, d.text, d.note));
   const heard = C.heard, ready = heard || (pc.telemetry && !C.listener_error);
   list.push(item(ready, heard ? "Receiving data from the game" : C.listener_error ? "F1 Co-op can't receive the game's data" : ready ? "Telemetry is on" : "Telemetry is off",
     C.listener_error || (C.rivals.length && !heard ? `${C.rivals.join(" and ")} also waits for the game's data on this port, and only one program gets it. Close it if results don't come in.` : null) || (ready ? null : pc.telemetry_locked || (pc.telemetry_known ? (pc.running ? (pc.telemetry_next ? "Close F1 25 once, and F1 Co-op turns it on." : "Close F1 25, then choose Turn on telemetry.") : "Without it you have to type in results.") : "F1 25's settings weren't found on this PC. Start the game once.")),
@@ -412,6 +423,29 @@ function checks() {
   list.push(item(pc.running, pc.running ? "F1 25 is running" : "F1 25 isn't running",
     on && friend.running ? `${name} has it running` : null, !pc.running && button(swofty ? "Open Swofty Launcher" : "Start F1 25", () => run("start_game"))));
   return h("section", { class: "stack" }, h("h2", {}, "Before you start"), h("ul", { class: "checks" }, list), !swofty && level(), setup());
+}
+const odd = (g) => [g.count - g.extras && plural(g.count - g.extras, "changed file"), g.extras && plural(g.extras, "extra file")].filter(Boolean).join(" and ");
+const again = () => button(C.content.checking ? "Checking" : "Check again", () => run("check_content"), "plain", { disabled: ui.busy || C.content.checking });
+// What this round needs, and what this PC has. Everything here is only read, never changed.
+function installed() {
+  const { mine, profile: need, differs } = C.content, name = S.players[S.friend], on = C.connected && C.online[S.friend];
+  const line = (a, b) => h("tr", {}, h("td", {}, a), h("td", {}, b));
+  const theirs = C.status[S.friend] || {}, their = theirs.content, later = "Not checked yet, because F1 25 is running";
+  const state = !mine ? (C.content.checking ? "Being checked" : V.pc.running ? later : "Not checked yet") : { stock: "Unchanged, the same as Steam's own list", changed: `Has ${odd(mine.game)}`, unknown: "Can't be checked. F1 Co-op needs Steam's file list for that" }[mine.game.state];
+  const files = mine ? [["Changed", mine.game.changed], ["Extra", mine.game.extra], ["Missing", mine.game.missing]].filter(([, l]) => l.length).map(([t, l]) => `${t}: ${l.join(", ")}`) : [];
+  const builds = C.mine.build && theirs.build && C.mine.build[0] === theirs.build[0] && !same(C.mine.build, theirs.build);
+  const friend = !on ? "Offline, so not compared" : !their ? (theirs.running ? later : "Not checked yet") : !mine ? "Not compared yet"
+    : differs.length || builds ? [builds && p("Has another version of F1 25"), differs.map((d) => p(d.text))]
+      : !need.modded && their.game.state !== "stock" ? "F1 25 can't be checked there. Nothing else differs" : "Nothing that gets in the way";
+  const addons = mine ? Object.entries(mine.addons) : [];
+  return h("section", { class: "stack" }, h("h2", {}, "What is installed"),
+    h("div", { class: "scroll" }, h("table", {}, h("tbody", {},
+      line("This round needs", need.needs.length ? need.needs.map((n) => n.name).join(", ") : `Only F1 25 with its ${need.cars} cars, unchanged`),
+      line("F1 25 on this PC", h("span", {}, state, files.map((t) => h("span", { class: "soft", style: "display:block" }, t)))),
+      line(name, friend)))),
+    addons.length > 0 && h("details", {}, h("summary", {}, `Add-ons for Swofty Launcher: ${addons.length}`), h("div", { class: "scroll" }, h("table", {}, h("tbody", {}, addons.map(([id, a]) => line(a.name || id,
+      a.broken ? "Damaged" : [a.version, a.on ? "on" : "off", a.gameplay ? "has to match" : "only looks", a.licence || "no licence given"].join(", "))))))),
+    h("div", { class: "row" }, again(), p("F1 Co-op only looks. Add-ons come from their own makers, so each of you installs them yourself.", "soft")));
 }
 // The running order with that year's drivers, also in a small window that stays above the game.
 function liveBox() {
@@ -462,10 +496,11 @@ async function watchLive() {
 }
 function level() {
   const usual = read("r-ai", S.ai.usual === null ? "" : String(S.ai.usual)), shift = S.ai.level - S.ai.usual;
+  const ups = S.stand_ins === "pace" ? "Upgrades lower it, until they bring you a faster car in the game. Then it goes up again." : "Upgrades lower it as they arrive.";
   return h("details", { open: S.ai.level !== null }, h("summary", {}, S.ai.level === null ? "AI level that fits your upgrades (optional)" : `AI level for this round: ${S.ai.level}`), h("div", { class: "stack" },
     p("You set the AI level in the game, as always. This only works out a number for you.", "soft"), S.ai.level !== null && p(`Set the AI level to ${S.ai.level} for this round.`),
-    S.ai.level !== null && p(shift ? `That is ${Math.abs(shift)} ${shift < 0 ? "below" : "above"} your usual level, because your ${S.seats.host.team === S.seats.guest.team ? "car is" : "cars together are"} ${shift < 0 ? "better" : "worse"} against the field than the ones you drive in the game. Upgrades lower it. It's an estimate.`
-      : "Your upgrades lower it as they arrive. It's an estimate.", "soft"),
+    S.ai.level !== null && p(shift ? `That is ${Math.abs(shift)} ${shift < 0 ? "below" : "above"} your usual level, because your ${S.seats.host.team === S.seats.guest.team ? "car is" : "cars together are"} ${shift < 0 ? "better" : "worse"} against the field than the ones you drive in the game. ${ups} It's an estimate.`
+      : `${ups} It's an estimate.`, "soft"),
     h("div", { class: "row", style: "align-items:end" }, h("div", { style: "width:190px" }, field("r-ai", "Your usual AI level", { type: "number", min: "0", max: "110", start: S.ai.usual === null ? "" : String(S.ai.usual) })),
       button(S.ai.usual === null ? "Work out the level" : "Change", () => run("ai", { level: usual === "" ? null : +usual }, () => { delete ui.draft["r-ai"]; }), S.ai.usual === null ? "main" : ""))));
 }
@@ -478,18 +513,16 @@ function setup() {
     S.pack.stock ? "In Swofty Launcher, both turn on F1 Co-op upgrades." : `In Swofty Launcher, both turn on "${S.pack.base.name}" and its real liveries.`,
     "Meet in a race room in the launcher. One of you needs its paid Supporter access for that.",
   ];
-  if (S.cars === "game" && S.car_year !== S.year) steps.push(`The ${S.car_year} cars stand in for ${S.year}. Every car counts for the team it became: ${heirs()}`);
+  if (S.cars === "game" && S.car_year !== S.year) steps.push(`The ${S.car_year} cars stand in for ${S.year}, ${S.stand_ins === "pace" ? "by pace: the fastest team of the year gets the game's fastest car" : "by name"}. ${heirs()}`);
   if (S.cars === "game") steps.push(`The game shows its own driver names. F1 Co-op goes by the team, so points and tables have the real ${S.year} drivers. The live board shows them while you drive.`);
   steps.push(`Circuit: ${S.substitute === null ? S.venue : track(S.substitute)}. Sessions: ${left}.`,
-    ["host", "guest"].map((w) => `${S.players[w]} takes ${S.cars === "game" ? (/^[AE]/.test(carOf(S.seats[w])) ? "an " : "a ") + carOf(S.seats[w]) : "the " + S.seats[w].team_name}, for ${S.seats[w].instead_of}${S.cars === "game" && carOf(S.seats[w]) !== S.seats[w].team_name ? `'s ${S.seats[w].team_name} seat` : ""}.`).join(" "),
+    ["host", "guest"].map((w) => `${S.players[w]} takes ${S.cars === "game" ? carOf(w) : "the " + S.seats[w].team_name}, for ${S.seats[w].instead_of}${S.cars === "game" && S.seats[w].car !== S.seats[w].team_name ? `'s ${S.seats[w].team_name} seat` : ""}.`).join(" "),
     "Drive to the flag and wait for the results screen. The result comes in here on its own.");
   return h("details", { open: S.events === 0 }, h("summary", {}, "How to set up the session in the game"),
     h("ol", { style: "list-style:decimal;padding-left:22px", class: "stack" }, steps.map((s) => h("li", {}, s))));
 }
-// What the teams are called in the game's own cars.
-const NOW = { silverstone: "Aston Martin", enstone: "Alpine", faenza: "Racing Bulls", hinwil: "Kick Sauber", manor: "Cadillac" };
-const carOf = (seat) => (seat.team === "hinwil" && S.car_year === 2026 ? "Audi" : NOW[seat.team] || seat.team_name);
-const heirs = () => S.grid.map((t) => [carOf({ team: t.id, team_name: t.name }), t.name]).filter(([a, b]) => a !== b).map(([a, b]) => `${a} is ${b}`).join(", ") + ".";
+const carOf = (w) => (/^[AE]/.test(S.seats[w].car) ? "an " : "a ") + S.seats[w].car;
+const heirs = () => S.grid.filter((t) => t.car !== t.name).map((t) => `${t.car} is ${t.name}`).join(", ") + ".";
 const quickest = (rows) => rows.filter((r) => r.best_ms > 0).sort((a, b) => a.best_ms - b.best_ms)[0]?.driver;
 function rowsTable(rows, against, typed) {
   const fast = quickest(rows), fast_ = against && quickest(against);
@@ -552,7 +585,7 @@ function car() {
         return h("tr", {}, h("td", { style: "width:44%" }, h("strong", { class: who.length === 1 ? who[0] : "" }, t.name), h("div", { class: "soft" }, t.chassis)),
           h("td", { style: "width:36%" }, h("div", { class: "meter" }, h("i", { class: who.length === 2 ? "both" : who[0] || "", style: `width:${Math.max(1, 100 * t.gap / widest)}%` }))),
           h("td", { class: "r" }, t.gap ? `+${t.gap.toFixed(2)}%` : "Fastest"));
-      }))))), onCars());
+      }))))), onCars(), installed());
 }
 function garage(who, mine, shared) {
   const g = S.garage[who];
@@ -571,16 +604,27 @@ function garage(who, mine, shared) {
       { disabled: ui.busy || !open || full || late || g.points < x.cost || g.queue.length >= 3 }));
   })), p("Orders take one to three rounds. About one in eight fails and returns half its points.", "soft"));
 }
+// Which of the game's own cars plays which team of the year.
+function standIns() {
+  const by = S.stand_ins, other_ = by === "pace" ? "name" : "pace", open = S.phase !== "weekend" || S.index === 0;
+  return h("div", { class: "panel stack" }, h("h3", {}, by === "pace" ? "Fast teams get the game's fast cars" : "Every team keeps the car with its name"),
+    p(by === "pace" ? `On track the order follows ${S.year}, but the liveries are other teams'. When your upgrades take your team past another one, you get the faster car from the next round. How fast the game's cars are compared with each other is an estimate.`
+      : `The liveries look familiar, but the order on track is the game's own, not the one of ${S.year}. Your upgrades only count through the AI level.`, "soft"),
+    h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, `${S.year} team`), h("th", {}, `Car in the game (${S.car_year})`))),
+      h("tbody", {}, S.grid.map((t) => h("tr", { class: S.seats[S.me].team === t.id ? S.me : S.seats[S.friend].team === t.id ? S.friend : "" }, h("td", {}, t.name), h("td", {}, t.car)))))),
+    h("div", { class: "row" }, button(other_ === "pace" ? "Give fast teams the fast cars" : "Go by team name instead", () => run("stand_ins", { by: other_ }), "", { disabled: ui.busy || !open }),
+      p(open ? "Your friend has to agree." : "You can change this before the next weekend.", "soft")));
+}
 function onCars() {
   const up = S.upgrades;
   const choice = h("div", { class: "stack" },
     h("label", { class: "tick" }, h("input", { type: "radio", name: "cars", id: "u-game", checked: S.cars === "game", onchange: () => run("cars", { cars: "game" }) }),
-      h("span", {}, "The game's own cars", h("span", { class: "soft", style: "display:block" }, "Free, together in a private lobby. Your upgrades count through the AI level on the Race weekend page."))),
+      h("span", {}, "The game's own cars", h("span", { class: "soft", style: "display:block" }, S.stand_ins === "pace" ? "Free, together in a private lobby. Your upgrades can bring you a faster car, and count through the AI level on the Race weekend page." : "Free, together in a private lobby. Your upgrades count through the AI level on the Race weekend page."))),
     h("label", { class: "tick" }, h("input", { type: "radio", name: "cars", id: "u-swofty", checked: S.cars === "swofty", onchange: () => run("cars", { cars: "swofty" }) }),
       h("span", {}, S.pack.stock ? "Upgrades built into the cars, with Swofty Launcher" : `The real ${S.year} cars, with Swofty Launcher`,
         h("span", { class: "soft", style: "display:block" }, "Runs without EA's anti-cheat, which EA's terms don't cover. Racing together this way needs Swofty's paid Supporter access."))));
   const title = h("h2", {}, "Cars in the game");
-  if (S.cars === "game") return h("section", { class: "stack" }, title, choice,
+  if (S.cars === "game") return h("section", { class: "stack" }, title, choice, S.stand_ins && standIns(),
     up.installed && h("div", { class: "row" }, p("Your upgrades are still in Swofty Launcher.", "soft"), button("Take them out", () => run("upgrades_off"))));
   if (!up.wanted) return h("section", { class: "stack" }, title, choice, p(`Your upgrades can't be put on the ${S.year} cars yet. They count in simulated sessions, team goals and offers.`));
   const done = up.installed === up.wanted;
@@ -720,10 +764,12 @@ function settings() {
       C.role === "host" && (ui.saves ? h("ul", { class: "rows" }, ui.saves.slice(1, 31).map((v) => h("li", {}, h("span", {}, `${v.year} round ${v.round}, ${ACTS[v.action] || v.action}`, h("span", { class: "soft", style: "display:block" }, new Date(v.at.replace(" ", "T") + "Z").toLocaleString("en-GB"))),
         button("Go back to this", () => confirmBox("Go back to this save?", "Everything after it is taken back for both of you. You can still return to the newest save from this list.", "Go back", () => run("restore", { version: v.version }, () => { ui.saves = null; }))))))
         : h("div", {}, button("Show saves", () => run("versions", {}, (d) => { ui.saves = d; }))))),
+    h("section", { class: "panel stack" }, h("h2", {}, "Report"), p("A zip on your desktop with what this PC saw: the checks, the results and the game's own data of your last sessions. Without names or addresses. Two of them show whether you both saw the same race."),
+      h("div", {}, button("Make a report", () => run("make_report")))),
     p(`F1 Co-op ${V.version}. Free software under the AGPL; the source is in the folder you got it in.`, "soft")));
 }
 const ACTS = { create: "career started", report: "result sent", accept: "result accepted", simulate: "simulated session", skip: "weekend left out", seat: "seat chosen", upgrade: "upgrade ordered",
-  negotiate: "contract talks", sign: "contract signed", begin: "season started", rename: "name changed", restart: "restart", substitute: "circuit changed", undo: "result taken back", ai: "AI level changed", cars: "cars changed",
+  negotiate: "contract talks", sign: "contract signed", begin: "season started", rename: "name changed", restart: "restart", substitute: "circuit changed", undo: "result taken back", ai: "AI level changed", cars: "cars changed", stand_ins: "cars for older years changed",
   cancel: "request cancelled", decline: "request declined", restore: "older save restored" };
 
 draw();

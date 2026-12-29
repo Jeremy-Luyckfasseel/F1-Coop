@@ -7,6 +7,7 @@ player (from the invite code), so nobody without the code can connect or read al
 import base64
 import ipaddress
 import json
+import re
 import secrets
 import socket
 import socketserver
@@ -193,6 +194,7 @@ class Server(socketserver.ThreadingTCPServer):
         self.revision = 1
         self.seen = {}
         self.status = {}
+        self.versions = {}  # F1 Co-op versions that tried to connect and don't fit
         self.closed = False
         self.restarts = None
         self.restarted = 0.0
@@ -242,6 +244,7 @@ class Server(socketserver.ThreadingTCPServer):
             revision=self.revision,
             online=self.online(),
             status=self.status,
+            versions=self.versions,
             restart_age=now - self.restarted,
             backup_error=self.store.backup_error,
         )
@@ -250,11 +253,18 @@ class Server(socketserver.ThreadingTCPServer):
     def dispatch(self, who, msg):
         check(isinstance(msg, dict), "Malformed request")
         if msg.get("version") != VERSION:
+            theirs = re.sub(r"[^\w.]", "", str(msg.get("version")))[:20]
+            if self.versions.get(who) != theirs:
+                self.versions = {**self.versions, who: theirs}
+                self.wake()
             raise OtherVersion(
                 f"You need the same F1 Co-op version. The host has {VERSION}."
             )
         if self.closed:
             raise ConnectionError("The host closed the career")
+        if who in self.versions:
+            self.versions = {w: v for w, v in self.versions.items() if w != who}
+            self.wake()
         op, payload = msg["op"], msg["payload"]
         was = self.online()[who]
         # These two can arrive just after someone left.
@@ -277,7 +287,9 @@ class Server(socketserver.ThreadingTCPServer):
             return self.snapshot()
         if op == "status":
             clean = encode(payload)
-            check(len(clean) < 8000, "Malformed request")
+            check(isinstance(payload, dict), "Malformed request")
+            check(isinstance(payload.get("content", {}), dict), "Malformed request")
+            check(len(clean) < 16_000, "Malformed request")
             if self.status.get(who) != payload:
                 self.status = {**self.status, who: payload}
                 self.wake()

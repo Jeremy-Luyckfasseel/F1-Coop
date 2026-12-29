@@ -244,6 +244,9 @@ class Pair(Folder):
         s["restarts"] += 1
         self.assertIn("restarted", link._judge(s, item)[0]["notes"][0])
         self.assertIn("before F1 Co-op reached", link._judge(s, item | dict(at=None))[0]["notes"][0])
+        now = item | dict(at=[s["year"], s["round"], s["restarts"]], by=career.stand_ins(s))
+        self.assertNotIn("other cars", " ".join(link._judge(s, now)[0]["notes"]))
+        self.assertIn("other cars", link._judge(s, now | dict(by={}))[0]["notes"][0])
 
     def test_a_result_waits_while_the_versions_differ(self):
         dispatch = self.host.link.server.dispatch
@@ -298,6 +301,42 @@ class Pair(Folder):
             until(lambda: self.view(self.host)["status"].get("guest", {}).get("upgrades") == "1.2025.1+x")
             self.host.settings["upgrades_build"] = ["steam", 6]
             self.assertTrue(self.view(self.host)["rebuilt"])
+
+    def test_the_check_leaves_the_disk_alone_while_you_drive(self):
+        from coop import content
+
+        app, begun, how = self.host, [], []
+
+        def check(marks, stop):
+            begun.append(1)
+            until(lambda: stop() or len(begun) > 1)
+            how.append(stop())
+            if stop():
+                raise content.Stopped
+            return dict(game=dict(state="stock", count=0, extras=0), addons={}, troubles=[])
+
+        until(lambda: not app.checking)
+        app.content = None
+        with mock.patch.object(content, "check", check), mock.patch.object(app, "content_seen", (None, 0)):
+            app.watch_content(["a"])
+            until(lambda: begun)
+            app.watch_content(None)  # F1 25 starts
+            until(lambda: not app.checking)
+            self.assertIsNone(app.content)
+            app.watch_content(["a"])  # and closes
+            until(lambda: app.content)
+        self.assertEqual(how, [True, False])
+
+    def test_a_mistake_in_the_lobby_check_stops_nothing(self):
+        seen = []
+        with (
+            mock.patch.object(type(self.host.link), "_look_at_lobby", side_effect=TypeError("oops")),
+            mock.patch.object(type(self.host), "log_error", lambda _, exc: seen.append(str(exc))),
+        ):
+            until(lambda: seen)
+            self.race()
+            self.same(lambda s: s["index"] == 1)
+        self.assertEqual(set(seen), {"oops"})
 
     def test_old_seasons_with_the_games_own_cars(self):
         self.host.do("close", {})
@@ -554,6 +593,7 @@ class Pair(Folder):
             asked.append(1)
             raise OSError(28, "No space left")
 
+        until(lambda: self.quiet(link))  # a copy that is still busy would undo the next step
         with mock.patch.object(link, "_request", broken):
             link.mirrored = None
             until(lambda: len(asked) >= 4)

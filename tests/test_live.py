@@ -1,5 +1,6 @@
 """Reading finished sessions from the game's telemetry."""
 
+import itertools
 from pathlib import Path
 import socket
 import unittest
@@ -82,14 +83,14 @@ class Matching(unittest.TestCase):
             both(s, "simulate")
 
     def test_a_lobby_with_the_games_own_cars_and_made_up_drivers(self):
-        for year in career.seasons.YEARS:
-            s = career.new(first=year)
+        for year, by in itertools.product(career.seasons.YEARS, ("pace", "name")):
+            s = career.new(first=year, stand_ins=by)
             s["seats"] = {"host": ["ferrari", 1], "guest": ["haas", 0]}
             both(s, "simulate")
             order = sorted(career.grid(s), reverse=True)
             seen = {}
             for who in career.PLAYERS:
-                with self.subTest(year=year, who=who):
+                with self.subTest(year=year, who=who, by=by):
                     rows, notes = match(s, who, order=order, stock=True)
                     self.assertEqual(notes, [])
                     career.valid_rows(s, rows)

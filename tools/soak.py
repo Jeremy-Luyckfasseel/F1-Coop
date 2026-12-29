@@ -371,7 +371,8 @@ def full(number):
 class Side:
     """One player's app in its own process. It can crash and start again."""
 
-    def __init__(self, who, folder, broker, port, relay):
+    def __init__(self, who, folder, broker, port, relay=0, **env):
+        self.env = env  # COOP_TEST_VERSION, COOP_TEST_STEAM and SWOFTY_DATA_DIR make this PC another one
         self.who, self.home, self.broker, self.port, self.relay = who, folder / who, broker, port, relay
         self.home.mkdir()
         self.telemetry = port + 1
@@ -380,7 +381,8 @@ class Side:
         self.start()
 
     def start(self):
-        self.run = subprocess.Popen([sys.executable, "-X", "utf8", __file__, "app", str(self.home), str(self.port), str(self.broker), str(self.relay)])
+        self.run = subprocess.Popen([sys.executable, "-X", "utf8", __file__, "app", str(self.home), str(self.port), str(self.broker), str(self.relay)],
+                                    env=os.environ | self.env)
         end = time.monotonic() + 30
         while True:
             try:
@@ -426,9 +428,14 @@ class Side:
 
 def app(home, port, broker, relay):
     """The real program, without a desktop, a game or the internet."""
-    from coop import __main__ as main, app as app_module, meet, pc
+    from coop import __main__ as main, app as app_module, meet, network, pc
 
     home = Path(home)
+    if version := os.environ.get("COOP_TEST_VERSION"):
+        network.VERSION = app_module.VERSION = main.VERSION = version
+    if steam := os.environ.get("COOP_TEST_STEAM"):
+        pc.steam_folder, pc.game_running = lambda: Path(steam), lambda names=(): False
+        app_module.LOOK_AGAIN = 1
     app_module.JUST_COUNTED = 0  # here two races can follow each other within seconds
     meet.NTFY, meet.STUN, meet.MQTT, meet.secure = None, (), ("127.0.0.1", int(broker)), lambda raw, host: raw
     if relay == "1":  # routers that never let the two through

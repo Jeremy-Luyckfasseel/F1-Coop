@@ -148,6 +148,12 @@ class Link(Folder):
         self.ask("guest")
         self.assertTrue(self.server.online()["guest"])
 
+    def test_a_damaged_status_is_refused(self):
+        for bad in ("x", 5, ["content"], dict(content="x")):
+            with self.subTest(bad=bad), self.assertRaises(Refused):
+                self.ask("guest", "status", bad)
+        self.ask("guest", "status", dict(content={}))
+
     def fetch(self, copy):
         pieces = 1
         while not copy.add(self.ask("guest", "mirror", copy.end())):

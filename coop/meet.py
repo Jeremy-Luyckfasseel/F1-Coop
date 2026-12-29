@@ -234,7 +234,6 @@ class Ntfy:
         self.meet, self.up = meet, False
         self.url = f"{NTFY}/{meet.box}"
         self.context = _tls() if self.url.startswith("https:") else None
-        later(self._listen)
 
     def _listen(self):
         delay = 5
@@ -321,7 +320,6 @@ class Mqtt:
         self.meet, self.up, self.sock = meet, False, None
         self.lock = threading.Lock()
         self.sent = 0.0
-        later(self._listen)
 
     def _write(self, head, body):
         data = bytes([head]) + _length(len(body)) + body
@@ -542,11 +540,13 @@ class Meet:
         self.asking = None  # the hello that nobody has answered yet
         self.run, self.runs = secrets.token_hex(4), set()  # each start of the host's app
         self.next_search, self.silent, self.announced = 0.0, 0, set()
-        self.udp = Udp(self)
         self.boxes = [Mqtt(self)] if MQTT else []
         self.mqtt = self.boxes[0] if self.boxes else None
         if NTFY:
             self.boxes.append(Ntfy(self))
+        self.udp = Udp(self)
+        for box in self.boxes:  # only now, because a note can arrive at once
+            later(box._listen)
         later(self._keep)
 
     # ------------------------------------------------------------ messages
