@@ -775,17 +775,17 @@ class Pair(Folder):
         file.write_bytes(off)
         with mock.patch.object(pc, "telemetry_file", lambda: file):
             self.host.settings["telemetry_port"] = 20777
+            self.guest.settings["telemetry_auto"] = False  # on two PCs each app has its own file
             self.playing = True
             self.host.auto_telemetry()
             self.assertEqual(file.read_bytes(), off)  # never while the game runs
             self.playing = False
             until(lambda: pc.telemetry()["on"])
-            until(lambda: self.host.settings["telemetry_before"] or self.guest.settings["telemetry_before"])
-            owner = self.host if self.host.settings["telemetry_before"] else self.guest
-            owner.do("telemetry_restore", {})
+            until(lambda: self.host.settings["telemetry_before"])
+            self.host.do("telemetry_restore", {})
             self.assertEqual(file.read_bytes(), off)
-            owner.telemetry_tried = False
-            owner.auto_telemetry()
+            self.host.telemetry_tried = False
+            self.host.auto_telemetry()
             self.assertEqual(file.read_bytes(), off)  # the player wanted it off
 
     def test_a_zip_for_the_friend(self):
